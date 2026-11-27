@@ -136,14 +136,16 @@ To run the tests, install `pytest` and run `python -m pytest -q`. GPU-dependent 
 
 ## RTX 4090 verification
 
-The RTX 4090 dry run screened 10,000 prepared ZINC ligands against 2BM2 with Vina scoring and wrote one pose file per ligand. Time covers launch through the last output, following a kernel-cache warm-up. GPU utilization is the mean of one-second NVIDIA samples during the steady portion of the run. Peak memory is sampled total device usage including driver and other device allocations. Throughput depends on the search budget, ligands, receptor, GPU, and system.
+Each RTX 4090 run screened the same 10,000 prepared ZINC ligands against 2BM2 with Vina scoring and wrote one pose file per ligand. Time covers launch through the last output, following a kernel-cache warm-up. GPU utilization is the mean of one-second NVIDIA samples during the steady portion of the run. Peak memory is sampled total device usage including driver and other device allocations. Throughput depends on the search budget, ligands, receptor, GPU, and system.
 
 | Search settings | Wall time | Ligands/s | GPU utilization | Peak VRAM |
 | --- | ---: | ---: | ---: | ---: |
-| Default, 2,048 starts / 120 steps | 79.10 s | 126 | 96% | 2,755 MiB |
-| NVIDIA throughput, 512 starts / 60 steps | 32.36 s | 309 | 90% | 2,663 MiB |
+| NVIDIA throughput, 512 starts / 60 steps | 31.71 s | 315 | 91% | 2,661 MiB |
+| NVIDIA, 1,024 starts / 60 steps | 42.76 s | 234 | 95% | 2,687 MiB |
+| NVIDIA, 1,024 starts / 120 steps | 59.67 s | 168 | 96% | 2,681 MiB |
+| Default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
 
-Both runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows.
+All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The three NVIDIA settings used automatic staging and warp reduction. The default uses fixed refinement and portable energy reduction. The 512- and 2,048-start runs used a local build of the tagged release. The 1,024-start runs used the downloaded Windows release bundle.
 
 ## Example provenance
 
