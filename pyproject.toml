@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shoal"
+version = "0.1.0"
+description = "OpenCL multistart docking for prepared PDBQT ligands"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "pyopencl>=2024.3"]
+
+[project.scripts]
+shoal = "shoal.__main__:main"
+
+[tool.setuptools]
+packages = ["shoal"]
+
+[tool.setuptools.package-data]
+shoal = ["*.cl"]

@@ -1,0 +1,86 @@
+name: Native release bundles
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x86_64
+            runner: windows-2022
+          - target: linux-x86_64
+            runner: ubuntu-22.04
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: runner.os != 'macOS'
+        with:
+          python-version: '3.12'
+      - name: Build and test on Windows or Linux
+        if: runner.os != 'macOS'
+        run: |
+          python -m pip install . "pyinstaller>=6.12,<7" pytest
+          python -m pytest -q
+          python scripts/build_native.py --output-root dist --archive
+      - uses: conda-incubator/setup-miniconda@v4
+        if: runner.os == 'macOS'
+        with:
+          miniforge-version: latest
+          python-version: '3.12'
+          activate-environment: shoal-build
+          conda-remove-defaults: true
+      - name: Build and test on macOS
+        if: runner.os == 'macOS'
+        shell: bash -el {0}
+        run: |
+          conda install -y -c conda-forge 'pyopencl>=2024.3' ocl_icd_wrapper_apple pyinstaller pytest pip
+          python -m pip install --no-deps .
+          python -m pytest -q
+          python scripts/build_native.py --output-root dist --archive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shoal-${{ matrix.target }}
+          path: dist/shoal-${{ matrix.target }}.*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: shoal-*
+          merge-multiple: true
+      - name: Publish release with SHA-256 checksums
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum shoal-* > SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" shoal-* SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Shoal $RELEASE_TAG" \
+            --notes "Native OpenCL CLI bundles. GPU docking and throughput were verified on Windows with an RTX 4090. Linux and macOS bundles were built and CLI-smoke-tested in CI; GPU validation is hardware-dependent. See the repository README for setup and usage."

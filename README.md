@@ -1,0 +1,150 @@
+# Shoal
+
+Shoal docks flexible ligands into a receptor binding site on an OpenCL GPU. It searches many candidate poses in parallel, refines promising poses, and reuses receptor maps across ligand batches. Selected receptor side chains can move during docking.
+
+## Install
+
+Download a bundle from [GitHub Releases](https://github.com/QuantumAI4Bio/Shoal/releases) and extract the entire archive. Put the extracted `shoal/` directory on your `PATH`, or call the executable by its full path. Keep `_internal/` beside the executable.
+
+| Platform | Bundle | GPU requirements |
+| --- | --- | --- |
+| Windows x86-64 | `shoal-windows-x86_64.zip` | Vendor GPU driver with OpenCL |
+| Linux x86-64 | `shoal-linux-x86_64.tar.gz` | glibc 2.35 or newer and a GPU OpenCL ICD |
+| macOS Apple Silicon | `shoal-macos-arm64.tar.gz` | Apple OpenCL GPU |
+| macOS Intel | `shoal-macos-x86_64.tar.gz` | Apple OpenCL GPU |
+
+Check that your driver exposes a GPU.
+
+```sh
+shoal --list-devices
+```
+
+Use `--device 0` or a unique substring such as `--device 4090` to select a listed GPU. The default prefers a discrete GPU when one is available. On Linux, install your GPU vendor’s OpenCL runtime and ICD registration alongside the driver. macOS uses Apple’s OpenCL framework through the bundled bridge. See the [PyOpenCL driver guide](https://documen.tician.de/pyopencl/misc.html).
+
+## Dock one ligand
+
+Shoal takes prepared PDBQT files. Prepare receptors and ligands with [Meeko](https://meeko.readthedocs.io/) or an equivalent PDBQT preparation tool. The example below runs from the repository root and uses the included 1IEP receptor, imatinib ligand, and box.
+
+```sh
+shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out imatinib_out.pdbqt
+```
+
+A Vina-style box file specifies `center_x`, `center_y`, `center_z` and `size_x`, `size_y`, `size_z` in Å. You can also pass `--center X Y Z --size X Y Z`. Each output PDBQT contains ranked models and their docking scores.
+
+## Screen a ligand library
+
+Use a directory containing prepared ligand PDBQTs, one molecule per file. Request one output mode when you only need the top pose for each compound.
+
+```sh
+shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked --num-modes 1
+```
+
+For a specific ligand list, replace `--ligand-dir ligands` with `--ligand-index ligands.txt`. Put one PDBQT path on each line. Relative paths resolve from the directory containing the index. Blank lines and lines starting with `#` are ignored. You can also give several paths after `--ligand`.
+
+Shoal writes one `<ligand>_out.pdbqt` file per input. Use unique ligand basenames in a shared output directory. The CLI rejects conflicting paths before starting workers. Keep the output directory separate from the ligand input directory for repeated screens. A nonzero exit status signals one or more failed jobs. Successful jobs remain in the output directory.
+
+### Search settings and GPU workers
+
+| Option | Default | What it controls |
+| --- | ---: | --- |
+| `--starts` | 2,048 | Initial candidate poses per ligand. Increase for a broader search. |
+| `--steps` | 120 | Relaxation iterations in each search round. |
+| `--rounds` | 3 | Rounds that generate new candidates from retained poses. |
+| `--finalists` | 48 | Candidate poses retained for reseeding and final refinement. |
+| `--refine-steps` | 54 | Iterations in the final pose refinement. |
+| `--num-modes` | 9 | Maximum number of poses written per ligand. |
+| `--seed` | 42 | Random seed for the pose search. |
+| `--workers` | 7 | Maximum concurrent Shoal processes on the selected GPU. |
+| `--batch` | 16 | Maximum ligands per worker’s batched GPU launch. |
+
+Each worker receives a **disjoint** set of ligands and creates its own GPU context and receptor maps. Shoal starts at most one worker per full batch. Single-ligand runs stay in one process. Set `--workers 1` to use one GPU context. If a GPU has limited memory, try fewer workers or a smaller batch cap.
+
+The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
+
+For higher throughput on NVIDIA, use the shallower screen below. Re-dock selected hits with the default or a larger search budget when pose quality matters.
+
+```sh
+shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked --num-modes 1 --workers 7 --batch 16 --starts 512 --steps 60 --auto-stage --warp-reduce
+```
+
+See [RTX 4090 verification](#rtx-4090-verification) for the measured throughput at both budgets.
+
+## Choose a scoring function
+
+`--scoring` selects the function used for pose search and refinement. Use the same scoring function when comparing scores across compounds.
+
+| Value | Scoring function | Inputs |
+| --- | --- | --- |
+| `vina` | AutoDock Vina. This is the default. | Receptor PDBQT and box |
+| `vinardo` | Vinardo | Receptor PDBQT and box |
+| `ad4` | AutoDock4 | AutoGrid4 maps |
+| `dkoes_scoring` | smina’s dkoes preset with charge-dependent solvation | Receptor PDBQT and box |
+| `dkoes_fast` | smina’s faster dkoes preset | Receptor PDBQT and box |
+
+```sh
+shoal --scoring vinardo --receptor receptor.pdbqt --config box.txt --ligand ligand.pdbqt --out vinardo_out.pdbqt
+shoal --scoring ad4 --maps receptor --ligand ligand.pdbqt --out ad4_out.pdbqt
+```
+
+For `ad4`, pass the prefix of the affinity, electrostatic, and desolvation map files. In the example these include `receptor.C.map`, `receptor.e.map`, and `receptor.d.map`. The maps specify the box and grid spacing. Include maps for all atom types used in the run.
+
+Vina weights can be overridden with `--vina-weights GAUSS1 GAUSS2 REPULSION HYDROPHOBIC HBOND`. The CLI also supports optional GNINA reranking after a Shoal search. Install [GNINA](https://github.com/gnina/gnina) separately. Add `--gnina-rescore` for the executable on `PATH` or `--gnina-rescore /path/to/gnina`. Set `--gnina-model MODEL` to choose a model and supply `--gnina-receptor PATH` when starting from AutoGrid maps. GNINA ranks retained poses by CNNscore. Shoal still generates and optimizes them with `--scoring`.
+
+See the [smina scoring presets](https://github.com/mwojcikowski/smina/blob/master/src/lib/builtinscoring.cpp) and [AutoDock Vina scoring guide](https://autodock-vina.readthedocs.io/en/latest/docking_basic.html).
+
+## Dock with flexible receptor side chains
+
+Choose the side chains during receptor preparation. Generate a rigid receptor PDBQT and a matching flexible-residue PDBQT with `BEGIN_RES` and `END_RES` records and torsion branches. Keep the two atom sets disjoint. Shoal keeps the backbone and side-chain anchors fixed while it optimizes the selected side-chain torsions alongside ligand translation, orientation, and torsions.
+
+For example, Meeko can mark chain A residue 315 as flexible in a protonated receptor PDB.
+
+```sh
+mk_prepare_receptor.py -i receptorH.pdb -o receptor -p -v --box_center 15.190 53.903 16.917 --box_size 20 20 20 -f A:315
+shoal --receptor receptor_rigid.pdbqt --flex receptor_flex.pdbqt --config receptor.box.txt --ligand ligand.pdbqt --out flex_out.pdbqt
+```
+
+Use the box and residue IDs appropriate for your receptor. Every output model includes the ligand pose and matching side-chain coordinates. All five search scoring functions support flexible side chains. For AutoDock4, generate maps from the rigid part alone and supply `--scoring ad4 --maps PREFIX --flex receptor_flex.pdbqt`. GNINA can rerank flexible poses using each pose’s own receptor conformation. The engine accepts up to 128 atoms and 32 torsions per ligand, and up to 256 atoms and 96 torsions across the ligand and moving side chains combined. See the [split-receptor preparation walkthrough](https://autodock-vina.readthedocs.io/en/latest/docking_flexible.html).
+
+## Build from source
+
+Use Python 3.10 or newer. Release builds use Python 3.12. From a clone of this repo, install and run the Python CLI directly.
+
+```sh
+python -m pip install .
+python -m shoal --list-devices
+```
+
+Build bundles natively for each OS and architecture. On Windows and Linux, activate a Python virtual environment and run the following.
+
+```sh
+python -m pip install . "pyinstaller>=6.12,<7"
+python scripts/build_native.py --output-root dist --archive
+```
+
+On macOS, use a native Miniforge installation for your architecture to build with the Apple OpenCL bridge.
+
+```sh
+conda create -n shoal-build -c conda-forge python=3.12 pip "pyopencl>=2024.3" ocl_icd_wrapper_apple pyinstaller
+conda activate shoal-build
+python -m pip install --no-deps .
+python scripts/build_native.py --output-root dist --archive
+```
+
+The executable and its libraries are under `dist/<platform>/shoal/`. The archive goes in `dist/`. The build bundles Python, Shoal, and the OpenCL source. The target GPU driver compiles the kernels at runtime. Run `--list-devices` and the one-ligand example on each target machine to verify GPU execution.
+
+To run the tests, install `pytest` and run `python -m pytest -q`. GPU-dependent tests skip when no OpenCL GPU is present.
+
+## RTX 4090 verification
+
+The RTX 4090 dry run screened 10,000 prepared ZINC ligands against 2BM2 with Vina scoring and wrote one pose file per ligand. Time covers launch through the last output, following a kernel-cache warm-up. GPU utilization is the mean of one-second NVIDIA samples during the steady portion of the run. Peak memory is sampled total device usage including driver and other device allocations. Throughput depends on the search budget, ligands, receptor, GPU, and system.
+
+| Search settings | Wall time | Ligands/s | GPU utilization | Peak VRAM |
+| --- | ---: | ---: | ---: | ---: |
+| Default, 2,048 starts / 120 steps | 79.10 s | 126 | 96% | 2,755 MiB |
+| NVIDIA throughput, 512 starts / 60 steps | 32.36 s | 309 | 90% | 2,663 MiB |
+
+Both runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows.
+
+## Example provenance
+
+The included 1IEP files were prepared for AutoDock Vina 1.2.7 and retain the accompanying [Apache 2.0 license](examples/AutoDock-Vina-LICENSE.txt). See the [upstream examples](https://github.com/ccsb-scripps/AutoDock-Vina/tree/v1.2.7/example).
