@@ -23,13 +23,20 @@ Use `--device 0` or a unique substring such as `--device 4090` to select a liste
 
 ## Dock one ligand
 
-Shoal takes prepared PDBQT files. Prepare receptors and ligands with [Meeko](https://meeko.readthedocs.io/) or an equivalent PDBQT preparation tool. The example below runs from the repository root and uses the included 1IEP receptor, imatinib ligand, and box.
+Shoal takes prepared PDBQT files. Start with one of the included walkthroughs from the repository root.
+
+- [Rigid-receptor docking with 1IEP](examples/README.md#rigid-receptor-docking-with-1iep) redocks imatinib into ABL kinase.
+- [Flexible-receptor docking with 1FPU](examples/README.md#flexible-receptor-docking-with-1fpu) docks imatinib while allowing the Thr315 side chain to move.
+
+Run the rigid example with the included receptor, ligand, and box.
 
 ```sh
-shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out imatinib_out.pdbqt
+shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
 ```
 
 A Vina-style box file specifies `center_x`, `center_y`, `center_z` and `size_x`, `size_y`, `size_z` in Å. You can also pass `--center X Y Z --size X Y Z`. Each output PDBQT contains ranked models and their docking scores.
+
+For your own run, prepare receptors and ligands with [Meeko](https://meeko.readthedocs.io/) or an equivalent PDBQT preparation tool.
 
 ## Screen a ligand library
 
@@ -95,6 +102,8 @@ See the [smina scoring presets](https://github.com/mwojcikowski/smina/blob/maste
 
 ## Dock with flexible receptor side chains
 
+The [runnable 1FPU walkthrough](examples/README.md#flexible-receptor-docking-with-1fpu) includes the prepared ligand, split receptor, and search box.
+
 Choose the side chains during receptor preparation. Generate a rigid receptor PDBQT and a matching flexible-residue PDBQT with `BEGIN_RES` and `END_RES` records and torsion branches. Keep the two atom sets disjoint. Shoal keeps the backbone and side-chain anchors fixed while it optimizes the selected side-chain torsions alongside ligand translation, orientation, and torsions.
 
 For example, Meeko can mark chain A residue 315 as flexible in a protonated receptor PDB.
@@ -151,7 +160,3 @@ Each RTX 4090 run screened the same 10,000 prepared ZINC ligands against 2BM2 wi
 | v0.1.0 default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
 
 All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The default settings use fixed refinement and portable reduction. The NVIDIA runs enabled warp reduction and automatic staging, which selected fixed refinement at these budgets. The first two rows are the v0.1.1 verification runs. The other rows are from v0.1.0, which also reached 315 ligands/s in an earlier 512/60 run.
-
-## Example provenance
-
-The included 1IEP files were prepared for AutoDock Vina 1.2.7 and retain the accompanying [Apache 2.0 license](examples/AutoDock-Vina-LICENSE.txt). See the [upstream examples](https://github.com/ccsb-scripps/AutoDock-Vina/tree/v1.2.7/example).
