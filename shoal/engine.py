@@ -13,6 +13,7 @@ from .autogrid import AutoGrid, MAP_TYPES
 from .flexible import (
     MAX_FLEX_ATOMS, MAX_FLEX_TORSIONS, FlexibleJob, FlexibleReceptor, join_ligand, read_flexible_receptor,
 )
+from .output import open_output
 from .structure import SMINA_CHARGE_MAP, Ligand, prepare_ad4, prepare_smina, read_ligand, read_receptor
 
 
@@ -187,7 +188,7 @@ class Result:
     scoring: str | None = None
     flex: FlexibleReceptor | None = None
 
-    def write(self, path):
+    def write(self, path, *, overwrite=True):
         """Write a PDBQT model per pose, including any matching side chains."""
         models = []
         for i, pose in enumerate(self.poses, 1):
@@ -200,7 +201,8 @@ class Result:
         text = "".join(models)
         if self.scoring is not None:
             text = f"REMARK SHOAL SCORING: {self.scoring}\n" + text
-        Path(path).write_text(text, encoding="utf-8")
+        with open_output(path, overwrite=overwrite) as stream:
+            stream.write(text)
 
 
 @dataclass

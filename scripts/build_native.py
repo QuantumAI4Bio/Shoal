@@ -66,10 +66,15 @@ def main():
 
     bundle = target / "shoal"
     executable = "shoal.exe" if system == "windows" else "shoal"
+    for name in ("README.md", "LICENSE"):
+        shutil.copyfile(ROOT / name, bundle / name)
+    shutil.copytree(ROOT / "examples", bundle / "examples",
+                    ignore=shutil.ignore_patterns("__pycache__", "*_docked.pdbqt", "*_out.pdbqt"))
     if system == "macos":
         shutil.copyfile(ROOT / "licenses" / "ocl_icd_wrapper_apple.txt",
                         bundle / "LICENSE-Apple-OpenCL-bridge.txt")
     subprocess.run([str(bundle / executable), "--help"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(bundle / executable), "--version"], check=True)
     print(bundle / executable)
     if args.archive:
         path = target.parent / f"shoal-{system}-{architecture}"

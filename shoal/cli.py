@@ -1,17 +1,25 @@
 """Validate docking jobs, distribute them across GPU workers, and write poses."""
 
 import argparse
+import csv
+from contextlib import nullcontext
 import multiprocessing as mp
 from pathlib import Path
 import queue
 import sys
+from tempfile import TemporaryDirectory
 import threading
 
 import pyopencl as cl
 
+from . import __version__
 from .autogrid import AutoGrid
 from .engine import SCORING_FUNCTIONS, DockingSession, Search, devices
 from .gnina import GninaRescorer
+from .output import open_output
+
+
+_SCORE_COLUMNS = ("ligand", "best_score", "pose_path", "status", "error", "cnn_score")
 
 
 def read_box(path):
@@ -44,7 +52,20 @@ def read_index(path):
     return entries
 
 
-def _drain(pending, failures):
+def _log(message, *, error=False):
+    """Write a diagnostic without making redirected console failures fatal."""
+    stream = sys.stderr if error else sys.stdout
+    if stream is None:
+        return
+    try:
+        if stream.encoding:
+            message = message.encode(stream.encoding, "backslashreplace").decode(stream.encoding)
+        print(message, file=stream, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def _drain(pending, failures, *, overwrite=True, outcomes=None):
     """Write finished results off the docking thread, preserving their order."""
     while True:
         item = pending.get()
@@ -54,22 +75,27 @@ def _drain(pending, failures):
         # This thread must never die: the producer blocks on a full queue, so an
         # escaping exception here would hang the run instead of reporting it.
         try:
-            result.write(path)
-            timing = result.seconds
-            per_ligand = timing["total"] / timing.get("jobs", 1)
             best = result.poses[0]
-            cnn = f"  CNNscore {best.cnn_score:.4f}" if best.cnn_score is not None else ""
-            print(f"{source.name}  {best.affinity:.2f} kcal/mol{cnn}  "
-                  f"{per_ligand * 1000:.1f} ms  "
-                  f"(maps {timing['maps'] * 1000:.1f} ms)  {path}", flush=True)
+            result.write(path, overwrite=overwrite)
         except Exception as exc:  # noqa: BLE001 - reported, never propagated
             failures.append(path)
-            print(f"{path}: {exc}", file=sys.stderr)
+            if outcomes is not None:
+                outcomes[path] = ("", "write_error", str(exc), "")
+            _log(f"{path}: {exc}", error=True)
+            continue
+        if outcomes is not None:
+            outcomes[path] = (best.affinity, "ok", "", best.cnn_score)
+        timing = result.seconds
+        per_ligand = timing["total"] / timing.get("jobs", 1)
+        cnn = f"  CNNscore {best.cnn_score:.4f}" if best.cnn_score is not None else ""
+        _log(f"{source.name}  {best.affinity:.2f} kcal/mol{cnn}  "
+             f"{per_ligand * 1000:.1f} ms  (maps {timing['maps'] * 1000:.1f} ms)  {path}")
 
 
 def _parser():
     """Define CLI options and source the search defaults from Search."""
     parser = argparse.ArgumentParser(description="Dock prepared PDBQT ligands on an OpenCL GPU.")
+    parser.add_argument("--version", action="version", version=f"Shoal {__version__}")
     inputs = parser.add_argument_group("Docking inputs and outputs")
     receptor = inputs.add_mutually_exclusive_group()
     receptor.add_argument("--receptor", type=Path, help="rigid receptor PDBQT for receptor-based scoring")
@@ -85,7 +111,10 @@ def _parser():
     inputs.add_argument("--spacing", type=float, help="receptor-based map spacing in Å (default: 0.375)")
     outputs = inputs.add_mutually_exclusive_group()
     outputs.add_argument("--out", type=Path, help="output PDBQT for one ligand")
-    outputs.add_argument("--out-dir", type=Path, help="directory for <ligand>_out.pdbqt files")
+    outputs.add_argument("--out-dir", type=Path,
+                         help="directory for <ligand>_out.pdbqt files (library default: ./docked)")
+    inputs.add_argument("--summary", type=Path, help="score CSV path (library default: <out-dir>/scores.csv)")
+    inputs.add_argument("--overwrite", action="store_true", help="replace existing pose and score files")
 
     scoring = parser.add_argument_group("Scoring")
     scoring.add_argument("--scoring", choices=SCORING_FUNCTIONS, default="vina",
@@ -148,25 +177,30 @@ def _worker_shards(jobs, workers, batch):
     return shards
 
 
-def _worker(args, center, size, jobs, search, candidate_modes, gnina):
-    """Run a shard in a subprocess and report its status to the launcher."""
+def _run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path):
+    """Dock one shard and convert setup errors to a nonzero exit status."""
     try:
-        raise SystemExit(_dock_shard(args, center, size, jobs, search, candidate_modes, gnina))
+        return _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path)
     except (OSError, ValueError, RuntimeError, cl.Error) as exc:
-        print(f"shoal: {exc}", file=sys.stderr, flush=True)
-        raise SystemExit(1) from exc
+        _log(f"shoal: {exc}", error=True)
+        return 1
     except KeyboardInterrupt:
-        raise SystemExit(130) from None
+        return 130
 
 
-def _run_workers(args, center, size, shards, search, candidate_modes, gnina):
+def _worker(args, center, size, jobs, search, candidate_modes, gnina, report_path):
+    """Run one shard in a subprocess and return its status to the launcher."""
+    raise SystemExit(_run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path))
+
+
+def _run_workers(args, center, size, shards, search, candidate_modes, gnina, report_paths):
     """Start independent workers with fresh OpenCL contexts."""
     context = mp.get_context("spawn")
     children = []
     try:
-        for index, jobs in enumerate(shards, start=1):
+        for index, (jobs, report) in enumerate(zip(shards, report_paths, strict=True), start=1):
             child = context.Process(target=_worker, name=f"shoal-worker-{index}",
-                                    args=(args, center, size, jobs, search, candidate_modes, gnina))
+                                    args=(args, center, size, jobs, search, candidate_modes, gnina, report))
             child.start()
             children.append(child)
         failed = False
@@ -174,7 +208,7 @@ def _run_workers(args, center, size, shards, search, candidate_modes, gnina):
             child.join()
             if child.exitcode != 0:
                 failed = True
-                print(f"{child.name} exited with status {child.exitcode}", file=sys.stderr)
+                _log(f"{child.name} exited with status {child.exitcode}", error=True)
         return int(failed)
     finally:
         for child in children:
@@ -185,7 +219,7 @@ def _run_workers(args, center, size, shards, search, candidate_modes, gnina):
             child.close()
 
 
-def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
+def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path):
     """Reuse one session across a shard and overlap pose output with docking."""
     session = DockingSession(
         args.receptor, center, size, args.spacing, args.device,
@@ -194,8 +228,9 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
         vina_weights=args.vina_weights, maps=args.maps, flex=args.flex,
     )
     setup = sum(session.setup_seconds.values())
-    print(f"{session.device.name}  |  setup {setup * 1000:.1f} ms", flush=True)
+    _log(f"{session.device.name}  |  setup {setup * 1000:.1f} ms")
     failures = 0
+    outcomes = {} if report_path is not None else None
     # Parse on the docking thread to avoid GIL contention with a Python reader.
     prepared = []
     for ligand, path in jobs:
@@ -203,19 +238,22 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
             prepared.append((session.prepare_ligand(ligand), ligand, path))
         except (OSError, ValueError) as exc:
             failures += 1
-            print(f"{ligand}: {exc}", file=sys.stderr)
+            if outcomes is not None:
+                outcomes[path] = ("", "input_error", str(exc), "")
+            _log(f"{ligand}: {exc}", error=True)
 
     if args.auto_stage:
         search = session.resolve_search(search, [item[0] for item in prepared], args.batch)
         mode = "staged" if search.staged else "fixed"
-        print(f"Automatic staging selected {mode} refinement", flush=True)
+        _log(f"Automatic staging selected {mode} refinement")
 
     # Writing a batch's PDBQT is disk-bound and releases the GIL, so a single
     # consumer thread overlaps it with the next batch's GPU work. One consumer
     # on a FIFO keeps the output order identical to writing inline.
     write_failures = []
     pending = queue.Queue(maxsize=4 * args.batch)
-    writer = threading.Thread(target=_drain, args=(pending, write_failures), daemon=True)
+    writer = threading.Thread(target=_drain, args=(pending, write_failures),
+                              kwargs={"overwrite": args.overwrite, "outcomes": outcomes}, daemon=True)
     writer.start()
 
     # One batched launch covers several ligands against the shared maps.
@@ -235,8 +273,10 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
                     results = gnina.rescore(results, num_modes=args.num_modes)
             except (OSError, ValueError, RuntimeError, cl.Error) as exc:
                 failures += len(group)
-                print(f"{', '.join(source.name for _, source, _ in group)}: {exc}",
-                      file=sys.stderr)
+                if outcomes is not None:
+                    for _, _, path in group:
+                        outcomes[path] = ("", "dock_error", str(exc), "")
+                _log(f"{', '.join(source.name for _, source, _ in group)}: {exc}", error=True)
                 continue
             for (_, source, path), result in zip(group, results, strict=True):
                 pending.put((source, path, result))
@@ -245,7 +285,103 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
         # so the sentinel and the join happen on every exit path.
         pending.put(None)
         writer.join()
+        if report_path is not None:
+            with report_path.open("w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerows((path, *result) for path, result in outcomes.items())
     return int(failures + len(write_failures) > 0)
+
+
+def _plan_outputs(args, gnina):
+    """Validate supplied files and choose distinct pose and report destinations."""
+    ligands = list(args.ligand or [])
+    if args.ligand_dir is not None:
+        if not args.ligand_dir.is_dir():
+            raise ValueError(f"Ligand directory does not exist or is not a directory: {args.ligand_dir}")
+        discovered = sorted(path for path in args.ligand_dir.glob("*.pdbqt") if path.is_file())
+        if not discovered:
+            raise ValueError(f"No PDBQT ligands in {args.ligand_dir}")
+        ligands.extend(discovered)
+    if args.ligand_index is not None:
+        ligands.extend(read_index(args.ligand_index))
+    if not ligands:
+        raise ValueError("Supply at least one ligand with --ligand, --ligand-dir, or --ligand-index")
+    if args.out is not None and len(ligands) != 1:
+        raise ValueError("Use --out-dir for multiple ligands")
+
+    inputs = [*ligands, *(path for path in (args.receptor, args.flex, args.config, args.ligand_index)
+                          if path is not None)]
+    if gnina is not None:
+        inputs.extend((gnina.receptor, Path(gnina.executable)))
+    for path in inputs:
+        if not path.is_file():
+            raise ValueError(f"Input file does not exist or is not a file: {path}")
+    if args.maps is not None:
+        inputs.extend((*AutoGrid(args.maps).paths, args.maps))
+
+    library = len(ligands) > 1 or args.ligand_dir is not None or args.ligand_index is not None
+    out_dir = args.out_dir
+    if library and args.out is None and out_dir is None:
+        out_dir = Path("docked")
+    poses = [args.out or (out_dir or source.parent) / f"{source.stem}_out.pdbqt"
+             for source in ligands]
+    if args.ligand_dir is not None:
+        scanned = args.ligand_dir.resolve()
+        if any(path.parent.resolve() == scanned for path in poses):
+            raise ValueError("Choose a pose output directory separate from --ligand-dir")
+
+    summary = args.summary
+    if summary is None and library:
+        summary = poses[0].parent / "scores.csv"
+    destinations = poses if summary is None else [*poses, summary]
+    resolved = {path.resolve() for path in destinations}
+    if len(resolved) != len(destinations) or resolved & {path.resolve() for path in inputs}:
+        raise ValueError("Each output path must be unique and distinct from the inputs")
+    for path in destinations:
+        if path.is_dir():
+            raise ValueError(f"Output path is a directory: {path}")
+        if not args.overwrite and (path.exists() or path.is_symlink()):
+            raise ValueError(f"Output already exists: {path}. Choose a new destination or use --overwrite")
+    for folder in {path.parent for path in destinations}:
+        folder.mkdir(parents=True, exist_ok=True)
+    return list(zip(ligands, poses, strict=True)), summary
+
+
+def _write_summary(path, shards, report_paths, *, overwrite):
+    """Merge worker reports in input order, filling in jobs that never reported."""
+    successes = 0
+    total = 0
+    with open_output(path, overwrite=overwrite, newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(_SCORE_COLUMNS)
+        for jobs, report in zip(shards, report_paths, strict=True):
+            records = {}
+            if report.is_file():
+                with report.open(encoding="utf-8", newline="") as data:
+                    records = {pose: (score, status, error, cnn)
+                               for pose, score, status, error, cnn in csv.reader(data)}
+            for ligand, pose in jobs:
+                score, status, error, cnn = records.get(
+                    str(pose), ("", "worker_error", "Worker produced no result. See the console log.", "")
+                )
+                writer.writerow((ligand, score, pose, status, error, cnn))
+                total += 1
+                successes += status == "ok"
+    _log(f"Saved results for {successes} of {total} ligands. Score summary: {path}")
+    return successes == total
+
+
+def _dispatch(args, center, size, shards, search, candidate_modes, gnina, summary):
+    """Run the workers and publish one library CSV without sharing open files."""
+    temporary = TemporaryDirectory(prefix="shoal-scores-") if summary is not None else nullcontext(None)
+    with temporary as folder:
+        reports = [Path(folder) / f"{index}.csv" if folder else None for index in range(len(shards))]
+        if len(shards) == 1:
+            status = _run_shard(args, center, size, shards[0], search, candidate_modes, gnina, reports[0])
+        else:
+            status = _run_workers(args, center, size, shards, search, candidate_modes, gnina, reports)
+        if summary is not None and not _write_summary(summary, shards, reports, overwrite=args.overwrite):
+            return status or 1
+        return status
 
 
 def main(argv=None):
@@ -254,8 +390,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.list_devices:
-            for index, gpu in enumerate(devices()):
-                print(f"{index}  {gpu.name}  ({gpu.platform.name})")
+            available = devices()
+            if not available:
+                raise ValueError("No OpenCL GPU found. Install your GPU's OpenCL runtime and try again")
+            for index, gpu in enumerate(available):
+                _log(f"{index}  {gpu.name}  ({gpu.platform.name})")
             return 0
         if args.scoring == "ad4":
             if args.maps is None:
@@ -281,50 +420,22 @@ def main(argv=None):
             gnina = GninaRescorer(args.gnina_rescore, gnina_receptor, args.gnina_model or "default")
         elif args.gnina_model is not None or args.gnina_receptor is not None:
             parser.error("--gnina-model and --gnina-receptor require --gnina-rescore")
-        ligands = list(args.ligand or [])
-        if args.ligand_dir is not None:
-            ligands.extend(sorted(args.ligand_dir.glob("*.pdbqt")))
-        if args.ligand_index is not None:
-            ligands.extend(read_index(args.ligand_index))
-        if not ligands:
-            parser.error("supply at least one prepared ligand with --ligand, --ligand-dir, "
-                         "or --ligand-index")
         if args.batch < 1:
             parser.error("--batch must be positive")
         if args.workers < 1:
             parser.error("--workers must be positive")
-        if args.out is not None and len(ligands) != 1:
-            parser.error("multiple ligands require --out-dir or individual default paths")
-        output = [args.out or (args.out_dir or path.parent) / f"{path.stem}_out.pdbqt"
-                  for path in ligands]
-        resolved_inputs = {path.resolve() for path in ligands}
-        if args.receptor is not None:
-            resolved_inputs.add(args.receptor.resolve())
-        if args.flex is not None:
-            resolved_inputs.add(args.flex.resolve())
-        if gnina is not None:
-            resolved_inputs.update((gnina.receptor, Path(gnina.executable)))
-        if args.maps is not None:
-            maps = AutoGrid(args.maps)
-            resolved_inputs.update(path.resolve() for path in (*maps.paths, args.maps))
-        resolved_outputs = {path.resolve() for path in output}
-        if len(resolved_outputs) != len(output) or resolved_inputs & resolved_outputs:
-            parser.error("each output path must be unique and distinct from the inputs")
         search = Search(args.starts, args.steps, args.rounds, args.finalists,
                         args.refine_steps, staged="auto" if args.auto_stage else args.staged)
+        if not 1 <= args.num_modes <= search.finalists:
+            parser.error("--num-modes must be between 1 and --finalists")
         candidate_modes = max(args.num_modes, min(9, search.finalists)) if gnina else args.num_modes
-        if args.out_dir is not None:
-            args.out_dir.mkdir(parents=True, exist_ok=True)
-        jobs = list(zip(ligands, output, strict=True))
+        jobs, summary = _plan_outputs(args, gnina)
         shards = _worker_shards(jobs, args.workers, args.batch)
-        print(f"Docking {len(jobs)} ligand(s) with {len(shards)} worker(s), "
-              f"batch {args.batch}, {search.starts} starts, {search.steps} steps, "
-              f"{args.scoring} scoring", flush=True)
-        if len(shards) == 1:
-            return _dock_shard(args, center, size, shards[0], search, candidate_modes, gnina)
-        return _run_workers(args, center, size, shards, search, candidate_modes, gnina)
+        _log(f"Docking {len(jobs)} ligand(s) with {len(shards)} worker(s), "
+             f"batch {args.batch}, {search.starts} starts, {search.steps} steps, {args.scoring} scoring")
+        return _dispatch(args, center, size, shards, search, candidate_modes, gnina, summary)
     except (OSError, ValueError, RuntimeError, cl.Error) as exc:
-        print(f"shoal: {exc}", file=sys.stderr)
+        _log(f"shoal: {exc}", error=True)
         return 1
     except KeyboardInterrupt:
         return 130

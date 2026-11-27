@@ -4,35 +4,48 @@ Shoal docks flexible ligands into a receptor binding site on an OpenCL GPU. It s
 
 ## Install
 
-Download a bundle from [GitHub Releases](https://github.com/QuantumAI4Bio/Shoal/releases) and extract the entire archive. Put the extracted `shoal/` directory on your `PATH`, or call the executable by its full path. Keep `_internal/` beside the executable.
+Download a bundle from [GitHub Releases](https://github.com/QuantumAI4Bio/Shoal/releases/latest) and extract the entire archive. The bundle includes the executable, its libraries, and the prepared examples. Open a terminal in the extracted `shoal/` directory and keep `_internal/` beside the executable.
 
-| Platform | Bundle | GPU requirements |
-| --- | --- | --- |
-| Windows x86-64 | `shoal-windows-x86_64.zip` | Vendor GPU driver with OpenCL |
-| Linux x86-64 | `shoal-linux-x86_64.tar.gz` | glibc 2.35 or newer and a GPU OpenCL ICD |
-| macOS Apple Silicon | `shoal-macos-arm64.tar.gz` | Apple OpenCL GPU |
-| macOS Intel | `shoal-macos-x86_64.tar.gz` | Apple OpenCL GPU |
+| Platform | Bundle | GPU requirements | Verification |
+| --- | --- | --- | --- |
+| Windows x86-64 | `shoal-windows-x86_64.zip` | Vendor GPU driver with OpenCL | Docking tested on RTX 4090 and Intel UHD 770 |
+| Linux x86-64 | `shoal-linux-x86_64.tar.gz` | glibc 2.35 or newer and a GPU OpenCL ICD | CI build and CLI checks |
+| macOS Apple Silicon | `shoal-macos-arm64.tar.gz` | Apple OpenCL GPU | CI build and CLI checks |
+| macOS Intel | `shoal-macos-x86_64.tar.gz` | Apple OpenCL GPU | CI build and CLI checks |
 
-Check that your driver exposes a GPU.
+### Run your first docking job
 
-```sh
-shoal --list-devices
+On Windows PowerShell, run these commands in the extracted folder.
+
+```powershell
+.\shoal.exe --version
+.\shoal.exe --list-devices
+.\shoal.exe --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
 ```
 
-Use `--device 0` or a unique substring such as `--device 4090` to select a listed GPU. The default prefers a discrete GPU when one is available. On Linux, install your GPU vendor’s OpenCL runtime and ICD registration alongside the driver. macOS uses Apple’s OpenCL framework through the bundled bridge. See the [PyOpenCL driver guide](https://documen.tician.de/pyopencl/misc.html).
+On Linux or macOS, use the executable in the extracted folder.
+
+```sh
+./shoal --version
+./shoal --list-devices
+./shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
+```
+
+The example writes `1iep_docked.pdbqt`. The commands below use `shoal`. Substitute `.\shoal.exe` or `./shoal` when running directly from the bundle, or add the executable's directory to your `PATH`.
+
+### GPU setup and troubleshooting
+
+If `--list-devices` reports no OpenCL GPU, check the GPU driver and its OpenCL runtime. On Linux, your GPU vendor's runtime must register an OpenCL ICD. The macOS bundle uses Apple's OpenCL framework through its bundled bridge. For a Mac source installation, use the conda-forge environment described in [Build from source](#build-from-source). The non-Windows bundles still need GPU docking verification on target hardware. See the [PyOpenCL driver guide](https://documen.tician.de/pyopencl/misc.html).
+
+Use `--device 0` or a unique substring such as `--device 4090` to select a listed GPU. Shoal normally prefers a discrete GPU. On a GPU with limited memory, try the included [batch walkthrough](examples/README.md#batch-screening-and-score-csv) with `--workers 1 --batch 4` for a single OpenCL context and a smaller batch.
 
 ## Dock one ligand
 
-Shoal takes prepared PDBQT files. Start with one of the included walkthroughs from the repository root.
+Shoal takes prepared PDBQT files. The walkthroughs work from the extracted bundle or the repository root.
 
 - [Rigid-receptor docking with 1IEP](examples/README.md#rigid-receptor-docking-with-1iep) redocks imatinib into ABL kinase.
 - [Flexible-receptor docking with 1FPU](examples/README.md#flexible-receptor-docking-with-1fpu) docks imatinib while allowing the Thr315 side chain to move.
-
-Run the rigid example with the included receptor, ligand, and box.
-
-```sh
-shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
-```
+- [Batch screening and score CSV](examples/README.md#batch-screening-and-score-csv) screens two prepared ligands and shows how to inspect the results.
 
 A Vina-style box file specifies `center_x`, `center_y`, `center_z` and `size_x`, `size_y`, `size_z` in Å. You can also pass `--center X Y Z --size X Y Z`. Each output PDBQT contains ranked models and their docking scores.
 
@@ -46,9 +59,11 @@ Use a directory containing prepared ligand PDBQTs, one molecule per file. Reques
 shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked --num-modes 1
 ```
 
-For a specific ligand list, replace `--ligand-dir ligands` with `--ligand-index ligands.txt`. Put one PDBQT path on each line. Relative paths resolve from the directory containing the index. Blank lines and lines starting with `#` are ignored. You can also give several paths after `--ligand`.
+For a specific ligand list, replace `--ligand-dir ligands` with `--ligand-index ligands.txt`. Put one PDBQT path on each line. Relative paths resolve from the directory containing the index. Blank lines and lines starting with `#` are ignored. You can also give several paths after `--ligand`. Shoal checks every supplied input path before docking.
 
-Shoal writes one `<ligand>_out.pdbqt` file per input. Use unique ligand basenames in a shared output directory. The CLI rejects conflicting paths before starting workers. Keep the output directory separate from the ligand input directory for repeated screens. A nonzero exit status signals one or more failed jobs. Successful jobs remain in the output directory.
+Library runs default to `./docked/` and write one `<ligand>_out.pdbqt` file per input. Use unique ligand basenames and keep the input and output folders separate. If any destination already exists, the run stops before docking. Choose a new directory for a new run, or explicitly pass `--overwrite` to replace results at those paths.
+
+Open `scores.csv` in the output directory for one row per input in input order. Use `--summary PATH` for a different CSV location or to request one for a single-ligand run. The CSV records the ligand path, the score of its top-ranked pose, the planned pose path, a status, any error, and CNNscore when available. Failed rows have blank scores, and the CLI exits nonzero if any ligand fails. Successful pose files are still available. To rank Vina results, filter for `status=ok` and sort `best_score` from lowest to highest.
 
 ### Default settings and GPU workers
 
@@ -117,9 +132,11 @@ Use the box and residue IDs appropriate for your receptor. Every output model in
 
 ## Build from source
 
-Use Python 3.10 or newer. Release builds use Python 3.12. From a clone of this repo, install and run the Python CLI directly.
+Use Python 3.10 or newer. Release builds use Python 3.12. Clone the source, then install and run the Python CLI on Windows or Linux.
 
 ```sh
+git clone https://github.com/QuantumAI4Bio/Shoal.git
+cd Shoal
 python -m pip install .
 python -m shoal --list-devices
 ```
@@ -144,7 +161,7 @@ The executable and its libraries are under `dist/<platform>/shoal/`. The archive
 
 To run the tests, install `pytest` and run `python -m pytest -q`. GPU-dependent tests skip when no OpenCL GPU is present.
 
-The [developer guide](docs/development.md) explains the source layout, worker scheduling, kernel structure, and Python API.
+The [developer guide](https://github.com/QuantumAI4Bio/Shoal/blob/main/docs/development.md) explains the source layout, worker scheduling, kernel structure, and Python API.
 
 ## RTX 4090 verification
 
@@ -160,3 +177,7 @@ Each RTX 4090 run screened the same 10,000 prepared ZINC ligands against 2BM2 wi
 | v0.1.0 default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
 
 All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The default settings use fixed refinement and portable reduction. The NVIDIA runs enabled warp reduction and automatic staging, which selected fixed refinement at these budgets. The first two rows are the v0.1.1 verification runs. The other rows are from v0.1.0, which also reached 315 ligands/s in an earlier 512/60 run.
+
+## License
+
+Shoal is licensed under the [GNU General Public License, version 2](LICENSE). The example fixtures and the Apple OpenCL bridge include separate third-party license notices.

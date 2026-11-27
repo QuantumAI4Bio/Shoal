@@ -1,13 +1,64 @@
-"""Regression tests for CLI worker sharding, docked poses, and partial failures."""
+"""Regression tests for CLI validation, concurrent docking, and score reports."""
 
+import csv
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
+from shoal import cli
 from shoal.cli import _worker_shards
 from shoal.engine import devices
+from shoal.output import open_output
+
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "1iep"
+
+
+def _scores(path):
+    """Read the UTF-8 library report in output order."""
+    with path.open(encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def test_device_discovery_errors_when_no_gpu_is_available(monkeypatch, capsys):
+    """Distinguish an empty GPU list from successful discovery."""
+    monkeypatch.setattr(cli, "devices", list)
+    assert cli.main(["--list-devices"]) == 1
+    assert "No OpenCL GPU found" in capsys.readouterr().err
+
+
+def test_validate_every_supplied_input_and_existing_output(tmp_path, capsys):
+    """Reject silent omissions and overwrites before opening a GPU session."""
+    existing = tmp_path / "pose.pdbqt"
+    existing.write_text("previous result", encoding="utf-8")
+    args = [
+        "--receptor", str(EXAMPLE / "receptor.pdbqt"), "--config", str(EXAMPLE / "box.txt"),
+        "--ligand", str(EXAMPLE / "ligand.pdbqt"), "--out", str(existing),
+    ]
+    assert cli.main([*args, "--ligand-dir", str(tmp_path / "typo")]) == 1
+    assert "Ligand directory does not exist" in capsys.readouterr().err
+    assert cli.main(args) == 1
+    assert "Output already exists" in capsys.readouterr().err
+    assert existing.read_text(encoding="utf-8") == "previous result"
+
+
+def test_safe_output_preserves_previous_file_on_failure(tmp_path):
+    """Protect prior results and remove incomplete new writes."""
+    existing = tmp_path / "existing.txt"
+    existing.write_text("previous result", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        with open_output(existing, overwrite=False):
+            pytest.fail("Opened an existing output without overwrite permission")
+    for path, overwrite in ((existing, True), (tmp_path / "new.txt", False)):
+        with pytest.raises(RuntimeError, match="interrupted"):
+            with open_output(path, overwrite=overwrite) as stream:
+                stream.write("incomplete")
+                raise RuntimeError("interrupted")
+    assert existing.read_text(encoding="utf-8") == "previous result"
+    assert set(tmp_path.iterdir()) == {existing}
 
 
 def test_disjoint_worker_shards_keep_full_batches_together():
@@ -27,30 +78,40 @@ def test_cli_workers_preserve_poses_and_report_invalid_inputs(tmp_path):
         pytest.skip(str(exc))
     if not available:
         pytest.skip("No OpenCL GPU")
-    example = Path(__file__).resolve().parents[1] / "examples" / "1iep"
-    source = (example / "ligand.pdbqt").read_bytes()
+    source = (EXAMPLE / "ligand.pdbqt").read_bytes()
     library = tmp_path / "ligands"
     library.mkdir()
-    for index in range(9):
-        (library / f"{index}.pdbqt").write_bytes(source)
+    valid = [f"{index}.pdbqt" for index in range(8)] + ["ligand_测试.pdbqt"]
+    for name in valid:
+        (library / name).write_bytes(source)
     command = [
-        sys.executable, "-m", "shoal", "--receptor", str(example / "receptor.pdbqt"),
-        "--config", str(example / "box.txt"), "--ligand-dir", str(library),
+        sys.executable, "-m", "shoal", "--receptor", str(EXAMPLE / "receptor.pdbqt"),
+        "--config", str(EXAMPLE / "box.txt"), "--ligand-dir", str(library),
         "--batch", "4", "--starts", "32", "--steps", "8", "--rounds", "1",
         "--finalists", "8", "--refine-steps", "4", "--num-modes", "1",
     ]
-    for name, settings in (("serial", ["--workers", "1"]), ("parallel", [])):
-        result = subprocess.run([*command, "--out-dir", str(tmp_path / name), *settings],
+    env = dict(os.environ, PYTHONIOENCODING="ascii", PYTHONPATH=str(EXAMPLE.parents[1]))
+    for name, settings in (("serial", ["--out-dir", "serial", "--workers", "1"]), ("docked", [])):
+        result = subprocess.run([*command, *settings], cwd=tmp_path, env=env,
                                 capture_output=True, text=True, timeout=180)
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"with {1 if settings else 2} worker(s)" in result.stdout
-    for name in (f"{index}_out.pdbqt" for index in range(9)):
-        assert (tmp_path / "serial" / name).read_bytes() == (tmp_path / "parallel" / name).read_bytes()
+        rows = _scores(tmp_path / name / "scores.csv")
+        assert [Path(row["ligand"]).name for row in rows] == valid
+        assert all(row["status"] == "ok" and row["best_score"] for row in rows)
+    for name in valid:
+        out = f"{Path(name).stem}_out.pdbqt"
+        assert (tmp_path / "serial" / out).read_bytes() == (tmp_path / "docked" / out).read_bytes()
 
     invalid = library / "bad.pdbqt"
     invalid.write_text("invalid ligand\n", encoding="utf-8")
-    result = subprocess.run([*command, "--out-dir", str(tmp_path / "partial")],
+    result = subprocess.run([*command, "--out-dir", str(tmp_path / "partial")], cwd=tmp_path, env=env,
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 1
     assert str(invalid) in result.stderr
     assert len(list((tmp_path / "partial").glob("*_out.pdbqt"))) == 9
+    rows = _scores(tmp_path / "partial" / "scores.csv")
+    assert len(rows) == 10
+    failed = [row for row in rows if row["status"] != "ok"]
+    assert len(failed) == 1 and Path(failed[0]["ligand"]) == invalid
+    assert failed[0]["status"] == "input_error" and not failed[0]["best_score"]

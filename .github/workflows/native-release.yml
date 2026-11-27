@@ -86,4 +86,4 @@ jobs:
           sha256sum shoal-* > SHA256SUMS.txt
           gh release create "$RELEASE_TAG" shoal-* SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Shoal $RELEASE_TAG" \
-            --notes "Native OpenCL CLI bundles. GPU docking and throughput were verified on Windows with an RTX 4090. Linux and macOS bundles were built and CLI-smoke-tested in CI; GPU validation is hardware-dependent. See the repository README for setup and usage."
+            --notes "Native OpenCL CLI bundles with the prepared tutorials and GPL-2.0 license. Windows GPU docking was verified on an RTX 4090. Linux and macOS bundles passed build and CLI checks in CI. See the bundled README to get started."
