@@ -48,6 +48,8 @@ def _scores(path):
 
 
 class GninaRescorer:
+    """Rank retained Shoal poses by calling an installed GNINA executable."""
+
     def __init__(self, executable, receptor, model="default"):
         resolved = which(str(executable))
         if resolved is None:

@@ -27,7 +27,7 @@ _RANK_LANES = 256
 # keep_poses holds BLOCKED_WORDS 32-bit words of decisions in local memory.
 _SELECT_LIMIT = 256
 _SELECT_WINDOWS = (128, 640)
-# One batched launch per ligand shape was measured at 32 jobs.
+# Python API batch cap. The CLI sets its own cap for concurrent screening.
 _BATCH_JOBS = 32
 # The relaxation kernel declares its scratch memory for the largest ligand it
 # can take, and that reservation decides how many poses fit on a compute unit
@@ -53,6 +53,9 @@ def _batch_source(source):
     independently of its pose index, so one launch can cover several ligands.
     The arithmetic is the untouched body of ``relax``, which keeps batched
     poses bit-identical to sequential ones.
+
+    The signature and first statement are matched against docking.cl.
+    The packed descriptor indices here must agree with _relax_many().
     """
     marker = "__attribute__((reqd_work_group_size(WIDTH, 1, 1)))\nkernel void relax("
     _, declaration, kernel = source.partition(marker)
@@ -122,6 +125,13 @@ def _job_bytes(ligand, search, alignment, scoring="vina"):
 
 @dataclass(frozen=True)
 class Search:
+    """Pose-search budgets and the refinement policy for one docking run.
+
+    Starts sets the initial population size. Steps sets the relaxation budget
+    for the initial pass and each reseed round. Finalists caps the poses
+    carried forward and refined, and refine_steps sets the final pass budget.
+    """
+
     starts: int = 2048
     steps: int = 120
     rounds: int = 3
@@ -149,6 +159,8 @@ class Search:
 
 @dataclass(frozen=True)
 class Pose:
+    """One output mode with ligand coordinates, scores, and optional side chains."""
+
     coords: np.ndarray
     affinity: float
     intermolecular: float
@@ -162,6 +174,12 @@ class Pose:
 
 @dataclass
 class Result:
+    """Ranked modes from one ligand and the associated timings in seconds.
+
+    For batched docking, the timings describe the whole batch and
+    seconds["jobs"] gives the number of ligands contributing to them.
+    """
+
     ligand: Ligand
     poses: list[Pose]
     seconds: dict[str, float]
@@ -169,6 +187,7 @@ class Result:
     flex: FlexibleReceptor | None = None
 
     def write(self, path):
+        """Write a PDBQT model per pose, including any matching side chains."""
         models = []
         for i, pose in enumerate(self.poses, 1):
             model = self.ligand.model(pose.coords, i, pose.affinity, pose.rmsd_lower,
@@ -193,6 +212,7 @@ class _Candidates:
 
 
 def devices():
+    """List GPUs exposed by the installed OpenCL implementations."""
     try:
         return [device for platform in cl.get_platforms()
                 for device in platform.get_devices(device_type=cl.device_type.ALL)
@@ -277,6 +297,7 @@ def _ligand_arrays(ligand, scoring="vina"):
 
 
 def _random_states(rng, count, center, size, torsions):
+    # A pose stores a translation, a four-component rotation, and torsion angles.
     states = np.empty((count, 7 + torsions), dtype=np.float32)
     states[:, :3] = rng.uniform(-0.5, 0.5, (count, 3)) * size + center
     rotation = rng.normal(size=(count, 4))
@@ -339,7 +360,13 @@ def _scout_survivors(candidates, finalists):
 
 
 class DockingSession:
-    """Owns one queue and one receptor box. Reuse it across prepared ligands."""
+    """Dock prepared ligands with reusable maps on one OpenCL queue.
+
+    Pass a receptor PDBQT path and a box center and size in ångströms for
+    receptor-based scoring. For AutoDock4, the maps prefix provides geometry
+    and interaction grids. Supply flex for a paired flexible side-chain PDBQT.
+    Reuse the session across ligands for the same receptor and box.
+    """
 
     def __init__(self, receptor=None, center=None, size=None, spacing=None, device=None, *,
                  kernel_variant="ranked", profile=False, shapes=True, sort_batches=True,
@@ -583,6 +610,7 @@ class DockingSession:
         return worker
 
     def prepare_ligand(self, ligand):
+        """Load a PDBQT path or adapt a parsed ligand to this session's scoring."""
         if isinstance(ligand, FlexibleJob):
             if ligand.receptor is self._flex:
                 return ligand
@@ -1003,6 +1031,7 @@ class DockingSession:
         return self._select(candidates, heavy, count, 1.6)
 
     def dock(self, ligand, *, seed=42, num_modes=9, search=Search()):
+        """Dock one prepared ligand and return its ranked poses and timings."""
         search = search.for_batch(1)
         if not 1 <= num_modes <= search.finalists:
             raise ValueError("num_modes must be between 1 and the number of finalists")
@@ -1066,10 +1095,11 @@ class DockingSession:
 
     def dock_many(self, ligands, *, seeds=None, seed=42, num_modes=9, search=Search(),
                   max_jobs=_BATCH_JOBS):
-        """Dock several prepared ligands against the shared maps in GPU batches.
+        """Dock ligands in GPU batches and return one result per input in order.
 
-        Each ligand keeps its own random stream, so a ligand's poses match
-        dock() for the same seed and search settings.
+        Each ligand keeps its own random stream. Supply seeds for per-ligand
+        control. When staging is automatic, the effective first batch decides
+        the refinement policy for the call.
         """
         if not 1 <= num_modes <= search.finalists:
             raise ValueError("num_modes must be between 1 and the number of finalists")

@@ -1,4 +1,4 @@
-"""Command-line entry point for single- and multi-ligand docking."""
+"""Validate docking jobs, distribute them across GPU workers, and write poses."""
 
 import argparse
 import multiprocessing as mp
@@ -68,56 +68,64 @@ def _drain(pending, failures):
 
 def _parser():
     parser = argparse.ArgumentParser(description="Dock prepared PDBQT ligands on an OpenCL GPU.")
-    parser.add_argument("--list-devices", action="store_true")
-    parser.add_argument("--device", help="GPU index or unique substring of the device name")
-    receptor = parser.add_mutually_exclusive_group()
+    inputs = parser.add_argument_group("Docking inputs and outputs")
+    receptor = inputs.add_mutually_exclusive_group()
     receptor.add_argument("--receptor", type=Path, help="rigid receptor PDBQT for receptor-based scoring")
     receptor.add_argument("--maps", type=Path, help="AutoGrid map prefix for AutoDock4")
-    parser.add_argument("--flex", type=Path, help="prepared flexible side-chain PDBQT paired with --receptor or --maps")
-    parser.add_argument("--scoring", choices=SCORING_FUNCTIONS, default="vina",
-                        help="scoring function used during search and refinement (default: vina)")
-    parser.add_argument("--vina-weights", nargs=5, type=float,
-                        metavar=("GAUSS1", "GAUSS2", "REPULSION", "HYDROPHOBIC", "HBOND"),
-                        help="override the five Vina contact weights")
-    parser.add_argument("--gnina-rescore", nargs="?", const="gnina", metavar="EXECUTABLE",
-                        help="rerank the retained poses with GNINA CNNscore")
-    parser.add_argument("--gnina-model", metavar="MODEL", help="GNINA CNN model or ensemble (default: default)")
-    parser.add_argument("--gnina-receptor", type=Path, help="receptor structure for GNINA when using --maps")
-    parser.add_argument("--ligand", type=Path, nargs="+", help="one or more prepared PDBQT paths")
-    parser.add_argument("--ligand-dir", type=Path, help="directory of prepared *.pdbqt ligands")
-    parser.add_argument("--ligand-index", type=Path,
-                        help="file listing prepared PDBQT paths, one per line; relative paths "
-                             "resolve against the file's own directory")
-    parser.add_argument("--config", type=Path, help="Vina-style box file with center_* and size_*")
-    parser.add_argument("--center", nargs=3, type=float, metavar=("X", "Y", "Z"))
-    parser.add_argument("--size", nargs=3, type=float, metavar=("X", "Y", "Z"))
-    outputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--flex", type=Path, help="flexible side-chain PDBQT paired with --receptor or --maps")
+    inputs.add_argument("--ligand", type=Path, nargs="+", help="one or more prepared PDBQT paths")
+    inputs.add_argument("--ligand-dir", type=Path, help="directory of prepared *.pdbqt ligands")
+    inputs.add_argument("--ligand-index", type=Path,
+                        help="one ligand PDBQT path per line, relative to the index directory or absolute")
+    inputs.add_argument("--config", type=Path, help="Vina-style box file with center_* and size_*")
+    inputs.add_argument("--center", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box center in Å")
+    inputs.add_argument("--size", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box dimensions in Å")
+    inputs.add_argument("--spacing", type=float, help="receptor-based map spacing in Å (default: 0.375)")
+    outputs = inputs.add_mutually_exclusive_group()
     outputs.add_argument("--out", type=Path, help="output PDBQT for one ligand")
     outputs.add_argument("--out-dir", type=Path, help="directory for <ligand>_out.pdbqt files")
-    parser.add_argument("--spacing", type=float, help="receptor-based map spacing in Å (default: 0.375)")
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--num-modes", type=int, default=9)
+
+    scoring = parser.add_argument_group("Scoring")
+    scoring.add_argument("--scoring", choices=SCORING_FUNCTIONS, default="vina",
+                         help="function used in search and refinement (default: %(default)s)")
+    scoring.add_argument("--vina-weights", nargs=5, type=float,
+                         metavar=("GAUSS1", "GAUSS2", "REPULSION", "HYDROPHOBIC", "HBOND"),
+                         help="override the five Vina contact weights")
+    scoring.add_argument("--gnina-rescore", nargs="?", const="gnina", metavar="EXECUTABLE",
+                         help="rerank retained poses with an external GNINA executable")
+    scoring.add_argument("--gnina-model", metavar="MODEL", help="GNINA CNN model or ensemble (default: default)")
+    scoring.add_argument("--gnina-receptor", type=Path, help="receptor structure for GNINA when using --maps")
+
+    search = parser.add_argument_group("Search and refinement")
     defaults = Search()
-    parser.add_argument("--starts", type=int, default=defaults.starts)
-    parser.add_argument("--steps", type=int, default=defaults.steps)
-    parser.add_argument("--rounds", type=int, default=defaults.rounds)
-    parser.add_argument("--finalists", type=int, default=defaults.finalists)
-    parser.add_argument("--refine-steps", type=int, default=defaults.refine_steps)
-    parser.add_argument("--batch", type=int, default=16,
-                        help="ligands per GPU batch (default: 16)")
-    parser.add_argument("--workers", type=int, default=7,
-                        help="maximum concurrent docking processes on the selected GPU (default: 7)")
-    staging = parser.add_mutually_exclusive_group()
+    search.add_argument("--starts", type=int, default=defaults.starts,
+                        help="initial poses per ligand (default: %(default)s)")
+    search.add_argument("--steps", type=int, default=defaults.steps,
+                        help="relaxation steps per search round (default: %(default)s)")
+    search.add_argument("--rounds", type=int, default=defaults.rounds,
+                        help="reseed rounds after the initial search (default: %(default)s)")
+    search.add_argument("--finalists", type=int, default=defaults.finalists,
+                        help="maximum retained candidates per ligand (default: %(default)s)")
+    search.add_argument("--refine-steps", type=int, default=defaults.refine_steps,
+                        help="steps in final refinement (default: %(default)s)")
+    search.add_argument("--seed", type=int, default=42, help="pose search seed (default: %(default)s)")
+    search.add_argument("--num-modes", type=int, default=9,
+                        help="maximum poses written per ligand (default: %(default)s)")
+    staging = search.add_mutually_exclusive_group()
     staging.add_argument("--staged", action="store_true",
-                         help="run a short pass over each population, then continue selected poses")
+                         help="relax every candidate briefly, then continue selected poses (default: fixed refinement)")
     staging.add_argument("--auto-stage", action="store_true",
-                         help="choose staged refinement from the search budget and effective batch size")
-    parser.add_argument("--warp-reduce", action="store_true",
-                        help="sum pose energies with NVIDIA warp shuffles")
-    parser.add_argument("--no-shapes", action="store_true",
-                        help="always use the full-size kernel instead of a ligand-sized one")
-    parser.add_argument("--no-sort-batches", action="store_true",
-                        help="batch ligands in input order instead of grouping similar shapes")
+                         help="choose staged refinement from the budget and effective first batch per worker")
+
+    gpu = parser.add_argument_group("GPU scheduling")
+    gpu.add_argument("--list-devices", action="store_true", help="list OpenCL GPUs and exit")
+    gpu.add_argument("--device", help="GPU index or unique name substring (default: prefer a discrete GPU)")
+    gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
+    gpu.add_argument("--workers", type=int, default=7,
+                     help="maximum concurrent processes on the selected GPU (default: %(default)s)")
+    gpu.add_argument("--warp-reduce", action="store_true", help="enable NVIDIA warp shuffles for energy reduction")
+    gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
+    gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
     return parser
 
 
@@ -125,11 +133,12 @@ def _worker_shards(jobs, workers, batch):
     """Distribute whole batches across workers, with at most one short tail."""
     full_batches = len(jobs) // batch
     workers = min(workers, max(1, full_batches))
-    per_worker, extra = divmod(full_batches, workers)
+    batches_per_worker, extra_batches = divmod(full_batches, workers)
     first = 0
     shards = []
     for worker in range(workers):
-        end = first + (per_worker + (worker < extra)) * batch
+        count = batches_per_worker + (worker < extra_batches)
+        end = first + count * batch
         if worker == workers - 1:
             end = len(jobs)
         shards.append(jobs[first:end])
@@ -138,6 +147,7 @@ def _worker_shards(jobs, workers, batch):
 
 
 def _worker(args, center, size, jobs, search, candidate_modes, gnina):
+    """Run a shard in a subprocess and report its status to the launcher."""
     try:
         raise SystemExit(_dock_shard(args, center, size, jobs, search, candidate_modes, gnina))
     except (OSError, ValueError, RuntimeError, cl.Error) as exc:
@@ -148,6 +158,7 @@ def _worker(args, center, size, jobs, search, candidate_modes, gnina):
 
 
 def _run_workers(args, center, size, shards, search, candidate_modes, gnina):
+    """Start independent workers with fresh OpenCL contexts."""
     context = mp.get_context("spawn")
     children = []
     try:
@@ -173,17 +184,17 @@ def _run_workers(args, center, size, shards, search, candidate_modes, gnina):
 
 
 def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
-    session = DockingSession(args.receptor, center, size, args.spacing, args.device,
-                             shapes=not args.no_shapes,
-                             sort_batches=not args.no_sort_batches, warp_reduce=args.warp_reduce,
-                             scoring=args.scoring, vina_weights=args.vina_weights, maps=args.maps,
-                             flex=args.flex)
+    """Reuse one session across a shard and overlap pose output with docking."""
+    session = DockingSession(
+        args.receptor, center, size, args.spacing, args.device,
+        shapes=not args.no_shapes, sort_batches=not args.no_sort_batches,
+        warp_reduce=args.warp_reduce, scoring=args.scoring,
+        vina_weights=args.vina_weights, maps=args.maps, flex=args.flex,
+    )
     setup = sum(session.setup_seconds.values())
     print(f"{session.device.name}  |  setup {setup * 1000:.1f} ms", flush=True)
     failures = 0
-    # Parsing stays on this thread. It is Python-bound rather than IO-bound,
-    # so a reader thread only contends for the GIL with the host-side work
-    # between launches: measured 1.11x against 1.12x for the writer alone.
+    # Parse on the docking thread to avoid GIL contention with a Python reader.
     prepared = []
     for ligand, path in jobs:
         try:
@@ -235,8 +246,8 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina):
     return int(failures + len(write_failures) > 0)
 
 
-
 def main(argv=None):
+    """Run the CLI and return a process exit status."""
     parser = _parser()
     args = parser.parse_args(argv)
     try:
@@ -313,6 +324,5 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError, cl.Error) as exc:
         print(f"shoal: {exc}", file=sys.stderr)
         return 1
-
     except KeyboardInterrupt:
         return 130

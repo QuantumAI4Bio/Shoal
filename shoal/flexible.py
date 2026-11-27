@@ -101,6 +101,7 @@ def _join_residues(residues):
 
 
 def read_flexible_receptor(rigid_path, flex_path, *, scoring="vina"):
+    """Read split receptor inputs and find contacts for moving side-chain atoms."""
     ad4 = scoring == "ad4"
     smina_solvation = scoring == "dkoes_scoring"
     if ad4:
@@ -166,6 +167,7 @@ def read_flexible_receptor(rigid_path, flex_path, *, scoring="vina"):
 
 
 def join_ligand(ligand, receptor):
+    """Append receptor torsions and atoms to the ligand's GPU job layout."""
     atoms, torsions = len(ligand.coords), len(ligand.axes)
     total_atoms = atoms + len(receptor.coords)
     total_torsions = torsions + len(receptor.axes)
