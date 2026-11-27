@@ -1,3 +1,4 @@
+# Build runnable archives on each target platform and publish them for version tags.
 name: Native release bundles
 
 on:
@@ -39,6 +40,7 @@ jobs:
           python -m pip install . "pyinstaller>=6.12,<7" pytest
           python -m pytest -q
           python scripts/build_native.py --output-root dist --archive
+      # The conda environment provides the Apple OpenCL bridge and its ICD loader.
       - uses: conda-incubator/setup-miniconda@v4
         if: runner.os == 'macOS'
         with:
@@ -62,6 +64,7 @@ jobs:
           compression-level: 0
 
   publish:
+    # Manual builds keep artifacts on the run. Tagged builds create the release.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-22.04

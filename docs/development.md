@@ -25,6 +25,10 @@ The CLI's `--workers` setting controls independent processes on one GPU. `--batc
 
 The host derives `relax_batch` from the `relax` kernel body so single-ligand and batched launches use the same scoring and optimization code. If you change the `relax` signature, the initial pose index, or the packed job layout, inspect `_batch_source()` and `_relax_many()` together. Check single-ligand and batch outputs with the same seed, scorer, and explicitly selected refinement policy. Automatic staging may choose different policies according to the effective batch size.
 
+## Document code changes
+
+Give Python modules, classes, and functions a docstring that explains their role. Describe units, return values, and side effects when they matter to callers. For OpenCL functions, use comments above the definition to explain the work per lane or workgroup, the meaning of packed fields, and any host-side assumptions.
+
 ## Use the Python API
 
 From the repository root after installing Shoal, run this example with the included 1IEP inputs.

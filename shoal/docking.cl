@@ -1,3 +1,6 @@
+// OpenCL kernels for receptor grids, pose relaxation, ranking, and filtering.
+// The Python engine supplies packed arrays and builds scoring variants.
+//
 // Double-sided ligand pair lists let a lane compute the complete gradient of
 // its atom without atomics. The energy counts half of each intraligand term.
 #define WIDTH 32
@@ -38,20 +41,24 @@ constant float RADII[] = {
 #define VINA_HBOND -0.587439f
 #endif
 
+// Identify atom types eligible for the hydrophobic contact term.
 inline int hydrophobic(int t) {
     return t == 0 || (t >= 12 && t <= 15);
 }
+// Identify hydrogen-bond donors, including the metal donor type.
 inline int donor(int t) {
 #ifdef SHOAL_DKOES_SCORING
     if (t >= 18) return 1;
 #endif
     return t == 3 || t == 5 || t == 7 || t == 9 || t == 16;
 }
+// Identify atom types eligible to accept a hydrogen bond.
 inline int acceptor(int t) {
     return t == 4 || t == 5 || t == 8 || t == 9;
 }
 
-// x is the weighted contact energy. y is dE/dr.
+// Evaluate the active empirical contact function.
+// The returned pair contains the weighted energy and its radial derivative.
 inline float2 contact(float r, int t1, int t2) {
     float d = r - RADII[t1] - RADII[t2];
 #if defined(SHOAL_DKOES_SCORING) || defined(SHOAL_DKOES_FAST)
@@ -123,10 +130,12 @@ constant float2 DKOES_SOLVATION[DKOES_CHARGE_MAP] = {
     (float2)(-0.00110f,  1.84000f)
 };
 
+// Evaluate the distance factor shared by the dkoes solvation terms.
 inline float dkoes_distance_factor(float r2) {
     return 0.048934f * native_exp(-r2 / (7.2f * 7.2f));
 }
 
+// Evaluate the dkoes solvation energy and radial derivative for a pair.
 inline float2 dkoes_solvation(float r, int t1, int t2, float q1, float q2) {
     float2 a = DKOES_SOLVATION[t1], b = DKOES_SOLVATION[t2];
     float energy = ((a.x + 0.01097f * fabs(q1)) * b.y +
@@ -165,6 +174,7 @@ constant float8 AD4_PARAMETERS[20] = {
     (float8)(2.165f, 0.389f,  0.0f, 0.0f, -0.00110f, 42.56610f, 0, 0)  // Br
 };
 
+// Evaluate direct AutoDock4 pair energy and its radial derivative.
 inline float2 ad4_contact(float r, int t1, int t2, float q1, float q2) {
     float8 a = AD4_PARAMETERS[t1], b = AD4_PARAMETERS[t2];
     const float sigma2 = 3.6f * 3.6f;
@@ -216,14 +226,18 @@ inline float2 ad4_contact(float r, int t1, int t2, float q1, float q2) {
 #define INTRA_CUTOFF2 CUTOFF2
 #endif
 
+// Flatten a grid coordinate with X as the fastest-moving index.
 inline int index3(int3 p, int3 n) {
     return p.x + n.x * (p.y + n.y * p.z);
 }
 
+// Recover X, Y, and Z indices from a flattened grid index.
 inline int3 point3(int i, int3 n) {
     return (int3)(i % n.x, (i / n.x) % n.y, i / (n.x * n.y));
 }
 
+// Fill one receptor grid tile for one atom type per workgroup.
+// Lanes reuse the tile's receptor atoms from local memory.
 __attribute__((reqd_work_group_size(TILE_LANES, 1, 1)))
 kernel void make_maps(
     global const float4 *receptor, global const int *tile_offsets,
@@ -284,6 +298,8 @@ kernel void make_maps(
     if (valid) maps[type * dims.w + index3(point, dims.xyz)] = total;
 }
 
+// Interpolate the eight grid corners and return the Cartesian gradient in XYZ
+// and energy in W.
 inline float4 interpolate_map(
     int type, global const float *maps, int4 dims, int3 p, float3 f, float inverse_spacing
 ) {
@@ -305,6 +321,7 @@ inline float4 interpolate_map(
     return (float4)(grad, energy);
 }
 
+// Read the search grid at a point, soften clashes, and add the box penalty.
 inline float4 map_gradient(
     float3 point, int type, global const float *maps, int4 dims,
     float4 origin, float inverse_spacing
@@ -334,11 +351,14 @@ inline float4 map_gradient(
 }
 
 #ifdef SHOAL_AD4
+// Cap positive energy smoothly and scale its gradient by the chain rule.
 inline float4 soften_positive(float4 sample, float limit) {
     float factor = limit / (limit + fmax(sample.w, 0.0f));
     return (float4)(sample.xyz * (factor * factor), sample.w * factor);
 }
 
+// Combine AutoGrid4 affinity, electrostatic, and desolvation samples.
+// The exact flag disables the additional softening used during search.
 inline float4 ad4_map_gradient(
     float3 point, int type, float charge, global const float *maps, int4 dims,
     float4 origin, float inverse_spacing, int exact
@@ -361,6 +381,8 @@ inline float4 ad4_map_gradient(
 }
 #endif
 
+// Evaluate direct contacts with rigid receptor atoms in the local tile.
+// Return the Cartesian gradient and energy, including the box penalty.
 inline float4 receptor_gradient(
     float3 point, int type, global const float4 *receptor,
     global const int *tile_offsets, global const int *tile_atoms,
@@ -399,6 +421,7 @@ inline float4 receptor_gradient(
 }
 
 #if defined(SHOAL_FLEX) && !defined(SHOAL_AD4)
+// Evaluate contacts between one moving side-chain atom and its allowed rigid neighbors.
 inline float4 sidechain_gradient(
     float3 point, int type, int sidechain_atom, global const float4 *receptor,
     global const int *flex_offsets, global const int *flex_neighbors
@@ -425,16 +448,19 @@ inline float4 sidechain_gradient(
 }
 #endif
 
+// Rotate a point about a unit axis using the supplied cosine and sine.
 inline float3 turn(float3 point, float3 axis, float2 cs) {
     return point * cs.x + cross(axis, point) * cs.y +
            axis * (dot(axis, point) * (1.0f - cs.x));
 }
 
+// Apply a unit quaternion in XYZ, scalar order to a point.
 inline float3 rotate(float4 q, float3 point) {
     float3 twist = 2.0f * cross(q.xyz, point);
     return point + q.w * twist + cross(q.xyz, twist);
 }
 
+// Apply a world-frame rotation update and renormalize the quaternion.
 inline float4 rotation_step(float4 q, float3 delta) {
     float angle2 = dot(delta, delta);
     if (angle2 < 1e-16f) return q;
@@ -445,6 +471,8 @@ inline float4 rotation_step(float4 q, float3 delta) {
                               w * q.w - dot(axis, q.xyz)));
 }
 
+// Apply nested torsions from the inside out, then transform ligand atoms
+// into the receptor frame. Flexible receptor atoms skip the rigid-body transform.
 inline float3 transform_atom(
     int i, global const float4 *base, global const uint *membership,
     global const int2 *axes, global const float4 *unit_axes,
@@ -521,6 +549,7 @@ static ulong score_key(float score, uint index) {
     return ((ulong)ordered << 32) | (ulong)index;
 }
 
+// Convert scores to stable keys and sort each block in local memory.
 __attribute__((reqd_work_group_size(RANK_LANES, 1, 1)))
 kernel void rank_blocks(global const float *scores, global ulong *keys, int count) {
     local ulong block[RANK_BLOCK];
@@ -549,6 +578,7 @@ kernel void rank_blocks(global const float *scores, global ulong *keys, int coun
         keys[start + i] = block[i];
 }
 
+// Merge adjacent sorted runs by finding each key's rank in the opposite run.
 kernel void merge_ranks(global const ulong *input, global ulong *output, int width) {
     int index = get_global_id(0);
     int group = index / (2 * width);
@@ -673,6 +703,9 @@ inline float warp_sum(float value) {
 }
 #endif
 
+// Relax one candidate pose per workgroup by projecting Cartesian gradients
+// onto translation, rotation, and torsions. Return the best state encountered.
+// The host derives relax_batch from this signature and the initial pose index.
 __attribute__((reqd_work_group_size(WIDTH, 1, 1)))
 kernel void relax(
     global const float *initial, global float *states, global float2 *scores,

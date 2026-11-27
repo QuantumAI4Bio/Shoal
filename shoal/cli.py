@@ -15,6 +15,7 @@ from .gnina import GninaRescorer
 
 
 def read_box(path):
+    """Read a Vina-style file and return its box center and size in angstroms."""
     values = {}
     for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.split("#", 1)[0].partition("=")
@@ -67,6 +68,7 @@ def _drain(pending, failures):
 
 
 def _parser():
+    """Define CLI options and source the search defaults from Search."""
     parser = argparse.ArgumentParser(description="Dock prepared PDBQT ligands on an OpenCL GPU.")
     inputs = parser.add_argument_group("Docking inputs and outputs")
     receptor = inputs.add_mutually_exclusive_group()

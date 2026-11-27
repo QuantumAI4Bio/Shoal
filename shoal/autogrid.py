@@ -11,6 +11,7 @@ MAP_TYPES = (*AD4_TYPES, "e", "d")
 
 
 def _header(stream, path):
+    """Read spacing, cell counts, and center from a six-line AutoGrid4 header."""
     try:
         fields = dict(tuple(line.split(maxsplit=1)) for line in
                       (stream.readline() for _ in range(6)) if line.strip())
@@ -26,7 +27,10 @@ def _header(stream, path):
 
 
 class AutoGrid:
+    """Load atom-type and auxiliary maps for a single AutoGrid4 box."""
+
     def __init__(self, prefix):
+        """Find map files by prefix and read the reference box from the electrostatic map."""
         prefix = Path(prefix)
         self.prefix = prefix.with_name(prefix.name.removesuffix(".maps.fld"))
         self.paths = tuple(self.prefix.parent / f"{self.prefix.name}.{kind}.map" for kind in MAP_TYPES)
@@ -37,10 +41,12 @@ class AutoGrid:
             self.geometry = _header(stream, self.paths[self.auxiliary[0]])
 
     def require(self, indices):
+        """Raise an error listing any requested map indices missing from disk."""
         if missing := sorted(set(indices) - self.available):
             raise ValueError("Missing AutoGrid map(s): " + ", ".join(str(self.paths[i]) for i in missing))
 
     def read(self, index):
+        """Return a flattened float32 map after validating its geometry and values."""
         path = self.paths[index]
         with path.open(encoding="ascii") as stream:
             if _header(stream, path) != self.geometry:

@@ -1,3 +1,5 @@
+"""Regression tests for CLI worker sharding, docked poses, and partial failures."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +11,7 @@ from shoal.engine import devices
 
 
 def test_disjoint_worker_shards_keep_full_batches_together():
+    """Check that sharding preserves all jobs, keeps full batches, and appends the tail."""
     jobs = list(range(121))
     shards = _worker_shards(jobs, workers=7, batch=16)
     assert [len(shard) for shard in shards] == [16, 16, 16, 16, 16, 16, 25]
@@ -17,6 +20,7 @@ def test_disjoint_worker_shards_keep_full_batches_together():
 
 
 def test_cli_workers_preserve_poses_and_report_invalid_inputs(tmp_path):
+    """Check serial and concurrent outputs and preserve valid jobs when one ligand fails."""
     try:
         available = devices()
     except RuntimeError as exc:

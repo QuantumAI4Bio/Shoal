@@ -23,6 +23,7 @@ APPLE_BRIDGE = "libocl_icd_wrapper_apple.dylib"
 
 
 def main():
+    """Build the current platform's executable and optionally archive its directory."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-root", type=Path, default=ROOT / "results" / "native")
     parser.add_argument("--archive", action="store_true", help="also create a zip or tar.gz release archive")

@@ -1,3 +1,5 @@
+"""Numerical and input-validation tests for the supported empirical scorers."""
+
 from math import exp
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +12,7 @@ from shoal.engine import DockingSession, Search, devices
 
 
 def _map(directory, kind, values, center="0.5 0.5 0.5"):
+    """Write a two-by-two-by-two AutoGrid4 fixture with the supplied node values."""
     path = directory / f"target.{kind}.map"
     header = ("GRID_PARAMETER_FILE target.gpf\nGRID_DATA_FILE target.maps.fld\n"
               "MACROMOLECULE target.pdbqt\nSPACING 1.0\nNELEMENTS 1 1 1\n"
@@ -18,12 +21,16 @@ def _map(directory, kind, values, center="0.5 0.5 0.5"):
 
 
 def _carbon(x, y=0, z=0, charge=0, kind="C"):
+    """Format an atom record with a chosen position, partial charge, and type."""
     return (f"ATOM      1  C   UNL     1    {x:8.3f}{y:8.3f}{z:8.3f}"
             f"  1.00  0.00    {charge:6.3f} {kind} \n")
 
 
 class AutoGridTests(unittest.TestCase):
+    """Test parsing and consistency checks for AutoGrid4 map files."""
+
     def test_map_header_and_values(self):
+        """Check the reference geometry, node order, and missing-map error."""
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             _map(directory, "e", range(8))
@@ -35,6 +42,7 @@ class AutoGridTests(unittest.TestCase):
                 maps.require([MAP_TYPES.index("C")])
 
     def test_rejects_inconsistent_geometry_and_truncated_map(self):
+        """Reject maps that disagree with the box or contain too few nodes."""
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             _map(directory, "e", [0] * 8)
@@ -48,8 +56,11 @@ class AutoGridTests(unittest.TestCase):
 
 
 class GPUScoringTests(unittest.TestCase):
+    """Compare OpenCL scores against analytically computable fixtures."""
+
     @classmethod
     def setUpClass(cls):
+        """Skip numeric GPU tests when no OpenCL GPU is available."""
         try:
             available = devices()
         except RuntimeError as exc:
@@ -58,6 +69,7 @@ class GPUScoringTests(unittest.TestCase):
             raise unittest.SkipTest("No OpenCL GPU")
 
     def test_vinardo_and_custom_vina_weights(self):
+        """Check Vina and Vinardo pair energies and that zeroed weights remove contacts."""
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             receptor, ligand = directory / "receptor.pdbqt", directory / "ligand.pdbqt"
@@ -74,6 +86,7 @@ class GPUScoringTests(unittest.TestCase):
             self.assertEqual(custom.score_input(ligand), 0.0)
 
     def test_ad4_interpolates_each_grid_and_uses_partial_charge(self):
+        """Check AD4 map interpolation, the charge-weighted sum, and batch pose parity."""
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             _map(directory, "C", [-2, -6] * 4)
@@ -97,6 +110,7 @@ class GPUScoringTests(unittest.TestCase):
                 np.testing.assert_array_equal(result.poses[0].coords, expected_pose.coords)
 
     def test_smina_pair_energy_and_charge_map(self):
+        """Check both smina presets and grid versus direct solvation scores."""
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             receptor, ligand = directory / "receptor.pdbqt", directory / "ligand.pdbqt"

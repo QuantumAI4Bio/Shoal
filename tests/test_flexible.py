@@ -1,3 +1,5 @@
+"""Tests for split-receptor parsing and GPU optimization of side-chain torsions."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -14,12 +16,14 @@ from shoal.structure import read_ligand
 
 
 def _record(serial, name, residue, number, xyz, kind):
+    """Build one fixed-width PDBQT atom record for the test fixtures."""
     position = "".join(f"{value:8.3f}" for value in xyz)
     return (f"ATOM  {serial:5d} {name:>4s} {residue} A{number:4d}    "
             f"{position}  1.00  0.00     0.000 {kind} \n")
 
 
 def _system(directory):
+    """Write a one-rotor serine side chain, rigid receptor, and carbon ligand."""
     rigid, flex, ligand = (directory / f"{name}.pdbqt" for name in ("rigid", "flex", "ligand"))
     rigid.write_text(_record(5, "N", "SER", 1, (-1.4, 0, 0), "N") +
                      _record(6, "CA", "GLY", 2, (3, 4, 1), "C"))
@@ -34,7 +38,10 @@ def _system(directory):
 
 
 class FlexibleInputTests(unittest.TestCase):
+    """Test flexible-receptor input validation and GNINA receptor assembly."""
+
     def test_checks_split_receptor_and_excludes_bonded_neighbors(self):
+        """Reject duplicate atom records and exclude nearby bonded atoms from scoring."""
         with TemporaryDirectory() as folder:
             rigid, flex, _ = _system(Path(folder))
             parsed = read_flexible_receptor(rigid, flex)
@@ -46,6 +53,7 @@ class FlexibleInputTests(unittest.TestCase):
                 read_flexible_receptor(rigid, flex)
 
     def test_gnina_scores_each_pose_with_its_matching_receptor(self):
+        """Check that GNINA sees the moved side chains belonging to each pose."""
         with TemporaryDirectory() as folder:
             rigid, flex, ligand_path = _system(Path(folder))
             receptor = read_flexible_receptor(rigid, flex)
@@ -58,6 +66,7 @@ class FlexibleInputTests(unittest.TestCase):
             observed = []
 
             def gnina_response(args, *, cwd, **kwargs):
+                """Inspect the reconstructed receptor and score the two conformations differently."""
                 self.assertEqual(args.count("--ligand"), 1)
                 records = Path(args[args.index("--receptor") + 1]).read_text().splitlines()
                 self.assertEqual(len(records), 5)
@@ -77,7 +86,10 @@ class FlexibleInputTests(unittest.TestCase):
 
 
 class FlexibleDockingTests(unittest.TestCase):
+    """Exercise side-chain motion and packed job offsets on an OpenCL GPU."""
+
     def setUp(self):
+        """Skip GPU cases when the OpenCL runtime exposes no GPU."""
         try:
             available = devices()
         except RuntimeError as exc:
@@ -86,6 +98,7 @@ class FlexibleDockingTests(unittest.TestCase):
             self.skipTest("No OpenCL GPU")
 
     def test_gpu_rotates_side_chain_and_keeps_anchors_fixed(self):
+        """Verify that only movable atoms rotate and that single and batch runs agree."""
         with TemporaryDirectory() as folder:
             root = Path(folder)
             rigid, flex, ligand = _system(root)
@@ -112,6 +125,7 @@ class FlexibleDockingTests(unittest.TestCase):
             self.assertIn("BEGIN_RES SER A 1", output.read_text())
 
     def test_ad4_uses_maps_for_the_moving_side_chain(self):
+        """Check the moving oxygen's expected energy at two locations in the AD4 maps."""
         with TemporaryDirectory() as folder:
             root = Path(folder)
             _, flex, ligand = _system(root)
@@ -134,6 +148,7 @@ class FlexibleDockingTests(unittest.TestCase):
             np.testing.assert_allclose(result.scores[:, 1], expected, atol=1e-6)
 
     def test_wide_torsion_masks_and_batched_offsets(self):
+        """Verify coordinate and score parity with torsion indices beyond 32."""
         with TemporaryDirectory() as folder:
             rigid, flex, ligand = _system(Path(folder))
             with flex.open("w") as stream:

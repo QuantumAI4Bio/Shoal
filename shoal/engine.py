@@ -109,7 +109,7 @@ def _job_bytes(ligand, search, alignment, scoring="vina"):
     alignment_bytes = (alignment - 1) * 16
 
     def phase(poses, previous):
-        # Previous coordinates remain referenced during the next GPU relaxation.
+        """Estimate live bytes while the previous pass's coordinates are still referenced."""
         return (poses * (2 * state_bytes + 8 + coordinate_bytes) +
                 previous * coordinate_bytes + 2 * alignment_bytes)
 
@@ -140,6 +140,7 @@ class Search:
     staged: bool | Literal["auto"] = False
 
     def __post_init__(self):
+        """Validate that the search fits the engine's supported parameter ranges."""
         if not (32 <= self.starts <= 65536 and 1 <= self.steps <= 512 and
                 0 <= self.rounds <= 8 and 1 <= self.finalists <= self.starts and
                 1 <= self.refine_steps <= 256):
@@ -204,6 +205,8 @@ class Result:
 
 @dataclass
 class _Candidates:
+    """Hold pose states and scores on the host and optional coordinates on the device."""
+
     states: np.ndarray
     scores: np.ndarray
     positions: cl.Buffer | None
@@ -222,6 +225,7 @@ def devices():
 
 
 def _device(selector):
+    """Select a GPU by index or unique name, preferring discrete hardware by default."""
     available = devices()
     if selector is None and available:
         # Prefer a discrete card on systems that expose an integrated GPU too.
@@ -240,6 +244,7 @@ def _device(selector):
 
 
 def _xyz(value, label):
+    """Convert a coordinate triple to finite float32 values for OpenCL."""
     data = np.asarray(value, dtype=np.float32)
     if data.shape != (3,) or not np.isfinite(data).all():
         raise ValueError(f"{label} must contain three finite values")
@@ -247,6 +252,7 @@ def _xyz(value, label):
 
 
 def _tiles(receptor, origin, dims, spacing):
+    """Pack receptor atom indices that may contact any point in each grid tile."""
     counts = (dims + _TILE - 1) // _TILE
     z, y, x = np.indices(tuple(counts[::-1]), dtype=np.int32)
     starts = np.column_stack((x.ravel(), y.ravel(), z.ravel())) * _TILE
@@ -264,6 +270,7 @@ def _tiles(receptor, origin, dims, spacing):
 
 
 def _pack4(coords, types=None):
+    """Pack XYZ positions and optional atom types into OpenCL float4 records."""
     result = np.zeros((len(coords), 4), dtype=np.float32)
     result[:, :3] = coords
     if types is not None:
@@ -272,6 +279,7 @@ def _pack4(coords, types=None):
 
 
 def _ligand_arrays(ligand, scoring="vina"):
+    """Pack centered ligand coordinates, torsion masks, and flattened scoring pairs."""
     words = max(1, (len(ligand.axes) + 31) // 32)
     membership = np.zeros((words, len(ligand.coords)), dtype=np.uint32)
     for j, mask in enumerate(ligand.affected):
@@ -297,6 +305,7 @@ def _ligand_arrays(ligand, scoring="vina"):
 
 
 def _random_states(rng, count, center, size, torsions):
+    """Draw translations in the search box, unit rotations, and torsion angles."""
     # A pose stores a translation, a four-component rotation, and torsion angles.
     states = np.empty((count, 7 + torsions), dtype=np.float32)
     states[:, :3] = rng.uniform(-0.5, 0.5, (count, 3)) * size + center
@@ -307,6 +316,7 @@ def _random_states(rng, count, center, size, torsions):
 
 
 def _mutate(rng, states, radius, angle):
+    """Perturb retained states in place using translation and angle scales."""
     states[:, :3] += rng.normal(0, radius, (len(states), 3))
     axis = rng.normal(size=(len(states), 3))
     axis /= np.linalg.norm(axis, axis=1, keepdims=True)
@@ -322,6 +332,7 @@ def _mutate(rng, states, radius, angle):
 
 
 def _unique(scores, coords, heavy, count, rmsd, elements=None):
+    """Keep candidates in score order subject to a ligand heavy-atom RMSD cutoff."""
     chosen = []
     xyz = coords[:, heavy, :3]
     for i in np.argsort(scores, kind="stable"):
@@ -339,6 +350,7 @@ def _unique(scores, coords, heavy, count, rmsd, elements=None):
 
 
 def _rmsd(reference, xyz, elements):
+    """Return element-matched lower and atom-order upper RMSD bounds without alignment."""
     upper = float(np.sqrt(np.square(reference - xyz).sum(axis=1).mean()))
     squared = np.square(reference[:, None, :] - xyz[None, :, :]).sum(axis=2)
     squared[elements[:, None] != elements[None, :]] = np.inf
@@ -372,6 +384,7 @@ class DockingSession:
                  kernel_variant="ranked", profile=False, shapes=True, sort_batches=True,
                  batched_select=True, warp_reduce=False, scoring="vina", vina_weights=None,
                  maps=None, flex=None):
+        """Validate inputs and initialize the GPU program, receptor buffers, and maps."""
         start = time.perf_counter()
         if scoring not in SCORING_FUNCTIONS:
             raise ValueError(f"Unknown scoring function {scoring!r}")
@@ -546,6 +559,7 @@ class DockingSession:
                                              self.device))
 
     def _read_buffer(self, array):
+        """Upload contiguous data to a read-only buffer, padding empty arrays."""
         array = np.ascontiguousarray(array)
         if not array.size:
             array = np.zeros(1, dtype=array.dtype)
@@ -553,11 +567,13 @@ class DockingSession:
                          hostbuf=array)
 
     def _record_event(self, phase, event):
+        """Accumulate elapsed GPU time by phase when profiling is enabled."""
         if self._gpu_seconds is not None:
             seconds = (event.profile.end - event.profile.start) * 1e-9
             self._gpu_seconds[phase] = self._gpu_seconds.get(phase, 0.0) + seconds
 
     def prepare_maps(self, types=None):
+        """Build or upload missing maps for the given atom types, or all available types."""
         if types is None:
             types = self._autogrid.available if self._autogrid else range(self._map_count)
         requested = set(types)
@@ -626,6 +642,7 @@ class DockingSession:
         return ligand
 
     def _types_for_maps(self, ligand):
+        """Identify the atom types that need grid lookups for the active scorer."""
         if self._autogrid:
             if self._flex:
                 return np.concatenate((ligand.ligand.ad4.types, self._flex_map_types))
@@ -636,12 +653,14 @@ class DockingSession:
         return types[types >= 0]
 
     def _heavy_atoms(self, ligand):
+        """Select ligand heavy atoms for pose comparison, excluding receptor atoms."""
         heavy = ligand.types >= 0
         if self._flex:
             heavy[len(ligand.ligand.coords):] = False
         return heavy
 
     def _initial_states(self, rng, count, ligand):
+        """Seed pose populations, keeping the input side chains in half the flexible starts."""
         states = _random_states(rng, count, self.center, self.size, len(ligand.axes))
         if self._flex:
             # Include the supplied receptor conformation among diverse starts.
@@ -649,6 +668,7 @@ class DockingSession:
         return states
 
     def _ligand_buffers(self, ligand):
+        """Upload one job's packed geometry, torsions, and scoring data."""
         arrays = _ligand_arrays(ligand, self.scoring)
         return tuple(self._read_buffer(array) for array in arrays)
 
@@ -658,6 +678,7 @@ class DockingSession:
         return tuple(self._read_buffer(np.concatenate(parts)) for parts in arrays)
 
     def _relax(self, initial, ligand, buffers, iterations, rate, exact=False, *, coordinates=True):
+        """Run one ligand's pose relaxation and optionally retain coordinates on the GPU."""
         states = np.empty_like(initial, order="C")
         scores = np.empty((len(initial), 2), dtype=np.float32)
         atoms = len(ligand.coords)
@@ -767,6 +788,7 @@ class DockingSession:
         return candidates
 
     def _search_poses(self, initial, ligand, buffers, search, rate):
+        """Relax one pose population, with an optional short pass to select survivors."""
         if search.staged and search.steps >= 2 and len(initial) > search.finalists:
             short_steps = max(1, search.steps // 4)
             scout = self._relax(initial, ligand, buffers, short_steps, rate, coordinates=False)
@@ -775,6 +797,7 @@ class DockingSession:
         return self._relax(initial, ligand, buffers, search.steps, rate)
 
     def _search_batch(self, initial, ligands, buffers, search, rate):
+        """Apply the search policy to batched pose populations with per-ligand selection."""
         if search.staged and search.steps >= 2 and max(map(len, initial)) > search.finalists:
             short_steps = max(1, search.steps // 4)
             scouts = self._relax_many(initial, ligands, buffers, short_steps, rate, coordinates=False)
@@ -783,10 +806,12 @@ class DockingSession:
         return self._relax_many(initial, ligands, buffers, search.steps, rate)
 
     def _download(self, destination, buffer):
+        """Copy data from the GPU and record the transfer under profiling."""
         event = cl.enqueue_copy(self.queue, destination, buffer)
         self._record_event("gpu_download", event)
 
     def _coordinates(self, candidates):
+        """Download and cache candidate coordinates on first use."""
         if candidates.coords is None:
             coords = np.empty((len(candidates.states), candidates.atoms, 4), dtype=np.float32)
             self._download(coords, candidates.positions)
@@ -796,6 +821,7 @@ class DockingSession:
         return candidates.coords
 
     def _select(self, candidates, heavy, count, rmsd):
+        """Choose distinct candidates using the configured CPU or GPU filter."""
         t0 = time.perf_counter() if self._gpu_seconds is not None else None
         scores = candidates.scores.sum(axis=1)
         if self._cluster_kernel is None:
@@ -809,6 +835,7 @@ class DockingSession:
         return chosen
 
     def _select_on_gpu(self, candidates, scores, heavy, count, rmsd):
+        """Check pose overlap on the GPU and choose distinct poses on the host."""
         order = np.argsort(scores, kind="stable").astype(np.int32)
         heavy_atoms = np.flatnonzero(heavy).astype(np.int32)
         order_buffer = self._read_buffer(order)
@@ -1017,6 +1044,7 @@ class DockingSession:
         return self._affinity(ligand, float(candidates.scores[0, 0]))
 
     def _affinity(self, ligand, inter, intra=0.0, best_intra=0.0):
+        """Convert refined energies to a reported affinity for the active scorer."""
         if isinstance(ligand, FlexibleJob):
             ligand = ligand.ligand
         if self._autogrid:
@@ -1028,6 +1056,7 @@ class DockingSession:
         return energy / ligand.normalization
 
     def _select_round_elites(self, candidates, heavy, count):
+        """Choose distinct low-energy parents for the next reseeding round."""
         return self._select(candidates, heavy, count, 1.6)
 
     def dock(self, ligand, *, seed=42, num_modes=9, search=Search()):
@@ -1071,6 +1100,7 @@ class DockingSession:
                                            "total": finished - started, **(self._gpu_seconds or {})})
 
     def _result(self, ligand, poses, seconds):
+        """Attach ranked poses and timings to the original ligand and optional receptor."""
         original = ligand.ligand if isinstance(ligand, FlexibleJob) else ligand
         return Result(original, poses, seconds, self._scoring_label, self._flex)
 
@@ -1154,6 +1184,7 @@ class DockingSession:
             yield slice(first, len(ligands))
 
     def _dock_batch(self, ligands, seeds, num_modes, search):
+        """Dock a prepared batch through initial search, reseeding, and final refinement."""
         if self._gpu_seconds is not None:
             self._gpu_seconds.clear()
         started = time.perf_counter()

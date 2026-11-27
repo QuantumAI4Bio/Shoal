@@ -36,6 +36,8 @@ MAX_TORSIONS = 32
 
 @dataclass
 class Receptor:
+    """Store receptor coordinates, scoring types, and optional partial charges."""
+
     coords: np.ndarray
     types: np.ndarray
     charges: np.ndarray | None = None
@@ -43,6 +45,8 @@ class Receptor:
 
 @dataclass
 class AD4Atoms:
+    """Store AutoDock4 types, charges, interacting pairs, and torsional degrees of freedom."""
+
     types: np.ndarray
     charges: np.ndarray
     peers: list[list[int]]
@@ -51,6 +55,8 @@ class AD4Atoms:
 
 @dataclass
 class SminaAtoms:
+    """Store smina's rotor count and optional solvation types and charges."""
+
     rotors: int
     types: np.ndarray | None
     charges: np.ndarray | None
@@ -58,6 +64,8 @@ class SminaAtoms:
 
 @dataclass
 class Ligand:
+    """Store a parsed PDBQT ligand with scoring topology and output record order."""
+
     coords: np.ndarray
     types: np.ndarray
     axes: np.ndarray
@@ -72,6 +80,7 @@ class Ligand:
 
     def model(self, coords, number, affinity, rmsd_lower, rmsd_upper, *,
               cnn_score=None, cnn_affinity=None):
+        """Write a numbered PDBQT model with coordinates and available scores."""
         lines = _coordinate_lines(self.lines, self.atom_lines, coords)
         remark = f"REMARK VINA RESULT: {affinity:9.3f} {rmsd_lower:9.3f} {rmsd_upper:9.3f}"
         if cnn_score is not None:
@@ -84,6 +93,7 @@ class Ligand:
 
 
 def _coordinate_lines(lines, atom_lines, coords):
+    """Replace fixed-width XYZ columns while preserving non-coordinate fields."""
     lines = lines.copy()
     for index, xyz in zip(atom_lines, coords, strict=True):
         fields = [f"{value:8.3f}" for value in xyz]
@@ -94,6 +104,7 @@ def _coordinate_lines(lines, atom_lines, coords):
 
 
 def _atom(line):
+    """Parse an atom serial, finite XYZ coordinates, and its canonical AutoDock type."""
     name = line[77:].strip()
     # AutoDock's NA (acceptor nitrogen) and Na (sodium) are different types.
     kind = _CANONICAL.get(name)
@@ -106,6 +117,7 @@ def _atom(line):
 
 
 def _bonds(coords, kinds, variable=None, axes=()):
+    """Infer covalent neighbors from fixed distances and explicit torsion axes."""
     # A uniform spatial hash bounds the amount of work for large receptors.
     radii = [_COVALENT.get(kind, 1.75) for kind in kinds]
     coordinates = coords.tolist()
@@ -144,6 +156,7 @@ def _bonds(coords, kinds, variable=None, axes=()):
 
 
 def _types(kinds, bonds):
+    """Assign XS-style scoring types from atom kinds and bonded neighbors."""
     types = []
     for kind, neighbors in zip(kinds, bonds, strict=True):
         neighbor_types = {kinds[i] for i in neighbors}
@@ -159,6 +172,7 @@ def _types(kinds, bonds):
 
 
 def _pdbqt_charges(records, scoring):
+    """Extract finite partial charges for a scoring function that requires them."""
     try:
         charges = np.asarray([float(line[68:76]) for line in records], dtype=np.float32)
     except ValueError as exc:
@@ -169,11 +183,13 @@ def _pdbqt_charges(records, scoring):
 
 
 def _smina_types(types, kinds):
+    """Apply smina's distinct aromatic-carbon and metal solvation types."""
     return np.asarray([_SMINA_EXTRA_TYPES.get(kind, index)
                        for kind, index in zip(kinds, types, strict=True)], dtype=np.int32)
 
 
 def _read_rigid_atoms(path):
+    """Read one rigid receptor and return coordinates, atom types, and source records."""
     path = Path(path)
     atoms, records = [], []
     for index, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
@@ -193,6 +209,7 @@ def _read_rigid_atoms(path):
 
 
 def read_receptor(path, *, smina_solvation=False):
+    """Prepare receptor heavy atoms and optional smina solvation data for map building."""
     coords, kinds, records = _read_rigid_atoms(path)
     types = _types(kinds, _bonds(coords, kinds))
     if not (types >= 0).any():
@@ -206,6 +223,7 @@ def read_receptor(path, *, smina_solvation=False):
 
 
 def _variable_distances(axes, affected):
+    """Mark atom pairs whose separation can change under a torsion."""
     variable = np.zeros((affected.shape[1], affected.shape[1]), dtype=bool)
     for (a, b), moving in zip(axes, affected, strict=True):
         different = moving[:, None] != moving[None, :]
@@ -216,6 +234,7 @@ def _variable_distances(axes, affected):
 
 
 def _bond_neighborhood(bonds, atom):
+    """Return the atom and all neighbors reachable within three bonds."""
     near = {atom}
     for _ in range(3):
         near |= set().union(*(bonds[j] for j in near))
@@ -223,6 +242,7 @@ def _bond_neighborhood(bonds, atom):
 
 
 def _interacting_peers(bonds, variable, enabled):
+    """Select scored, variable-distance pairs outside each atom's bond neighborhood."""
     peers = []
     for i, active in enumerate(enabled):
         if not active:
@@ -234,6 +254,7 @@ def _interacting_peers(bonds, variable, enabled):
 
 
 def _ad4_types(kinds):
+    """Convert PDBQT atom types to indices in the AutoDock4 map table."""
     try:
         return np.asarray([_AD4_TYPE_INDEX[kind] for kind in kinds], dtype=np.int32)
     except KeyError as exc:
@@ -259,6 +280,7 @@ def prepare_ad4(ligand):
 
 
 def prepare_smina(ligand, *, solvation):
+    """Add the smina rotor count and optional charge-dependent solvation inputs."""
     if ligand.smina is not None and (not solvation or ligand.smina.charges is not None):
         return ligand
     records = [ligand.lines[i] for i in ligand.atom_lines]
@@ -281,11 +303,13 @@ def prepare_smina(ligand, *, solvation):
 
 
 def read_ligand(path):
+    """Read one prepared ligand PDBQT and construct its searchable torsion tree."""
     path = Path(path)
     return _parse_torsion_tree(path.read_text(encoding="utf-8-sig").splitlines(), path)
 
 
 def _parse_torsion_tree(lines, path, *, require_torsdof=True):
+    """Validate PDBQT branch nesting and derive geometry, scoring types, and pairs."""
     coords, kinds, atom_lines, fragments, root = [], [], [], [], []
     serials, branches, stack = {}, [], []
     in_root = root_seen = torsdof_seen = False

@@ -1,3 +1,5 @@
+"""Tests for GNINA output parsing and reranking without an external installation."""
+
 from pathlib import Path
 import subprocess
 import sys
@@ -13,13 +15,17 @@ from shoal.structure import read_ligand
 
 
 class GninaTests(unittest.TestCase):
+    """Check how GNINA scores are read and attached to Shoal poses."""
+
     def test_reranks_without_changing_empirical_energies(self):
+        """Check that CNNscore changes the pose order while preserving Shoal affinities."""
         ligand = read_ligand(Path(__file__).resolve().parents[1] / "examples/1iep/ligand.pdbqt")
         first = Pose(ligand.coords, -9.0, -10.0, 1.0, 0.0, 0.0)
         second = Pose(ligand.coords + np.float32(1), -8.0, -9.0, 1.0, 1.0, 1.0)
         result = Result(ligand, [first, second], {})
 
         def gnina_response(args, *, cwd, **kwargs):
+            """Verify score-only inputs and produce two mocked output models."""
             self.assertIn("--score_only", args)
             self.assertEqual(args[args.index("--cnn_scoring") + 1], "rescore")
             inputs = [args[i + 1] for i, flag in enumerate(args) if flag == "--ligand"]
@@ -45,6 +51,7 @@ class GninaTests(unittest.TestCase):
         self.assertEqual(result.poses[0].affinity, -9.0)
 
     def test_missing_score_is_reported(self):
+        """Require a CNNscore remark for every output model."""
         with TemporaryDirectory() as folder:
             path = Path(folder) / "scored.pdbqt"
             path.write_text("MODEL 1\nREMARK CNNaffinity 4.3\nENDMDL\n", encoding="ascii")

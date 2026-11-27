@@ -17,6 +17,8 @@ MAX_FLEX_TORSIONS = 96
 
 @dataclass(frozen=True)
 class FlexibleReceptor:
+    """Store split receptor topology, flexible atoms, and their allowed contacts."""
+
     rigid: Receptor | None
     lines: list[str]
     atom_lines: list[int]
@@ -30,11 +32,14 @@ class FlexibleReceptor:
     ad4_types: np.ndarray | None
 
     def model(self, coords):
+        """Render the flexible residue blocks using coordinates from one docked pose."""
         return "\n".join(_coordinate_lines(self.lines, self.atom_lines, coords)) + "\n"
 
 
 @dataclass
 class FlexibleJob:
+    """Pack a ligand and the selected side-chain atoms into one docking input."""
+
     ligand: Ligand
     receptor: FlexibleReceptor
     coords: np.ndarray
@@ -47,10 +52,12 @@ class FlexibleJob:
 
     @property
     def pivot(self):
+        """Return the ligand's rotation center in the input structure."""
         return self.ligand.pivot
 
 
 def _read_residues(path):
+    """Parse paired BEGIN_RES and END_RES blocks and preserve atom line offsets."""
     path = Path(path)
     lines = path.read_text(encoding="utf-8-sig").splitlines()
     residues, atom_lines = [], []
@@ -78,10 +85,12 @@ def _read_residues(path):
 
 
 def _identity(record):
+    """Identify a receptor atom by its atom and residue fields."""
     return record[12:16].strip(), record[17:27].strip()
 
 
 def _join_residues(residues):
+    """Combine residue-local torsion trees into shared coordinates, axes, and masks."""
     counts = [len(residue.coords) for residue in residues]
     num_torsions = sum(len(residue.axes) for residue in residues)
     if sum(counts) >= MAX_FLEX_ATOMS or num_torsions > MAX_FLEX_TORSIONS:

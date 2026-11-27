@@ -14,6 +14,7 @@ from .structure import _coordinate_lines, _read_rigid_atoms
 
 
 def _scores(path):
+    """Read and validate CNNscore and optional CNNaffinity from each output model."""
     scores = []
     current = None
     with path.open(encoding="utf-8", errors="replace") as stream:
@@ -51,6 +52,7 @@ class GninaRescorer:
     """Rank retained Shoal poses by calling an installed GNINA executable."""
 
     def __init__(self, executable, receptor, model="default"):
+        """Resolve the external executable and receptor and select a CNN model."""
         resolved = which(str(executable))
         if resolved is None:
             raise ValueError(f"GNINA executable not found: {executable}")
@@ -61,6 +63,7 @@ class GninaRescorer:
         self._rigid_ids = None
 
     def _receptor_pose(self, result, pose):
+        """Reassemble the rigid and moved side-chain atoms for one pose's GNINA input."""
         if self._rigid_records is None:
             if self.receptor.suffix.lower() != ".pdbqt":
                 raise ValueError("GNINA flexible rescoring requires the paired rigid receptor PDBQT")
@@ -77,6 +80,7 @@ class GninaRescorer:
                        for i, line in enumerate((*self._rigid_records, *moved), start=1))
 
     def _score_chunk(self, poses, *, receptor_text=None):
+        """Run GNINA in a temporary directory and return one score tuple per input pose."""
         with TemporaryDirectory(prefix="shoal-gnina-") as folder:
             work = Path(folder)
             receptor = self.receptor
