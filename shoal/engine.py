@@ -133,7 +133,7 @@ class Search:
     """
 
     starts: int = 2048
-    steps: int = 120
+    steps: int = 60
     rounds: int = 3
     finalists: int = 48
     refine_steps: int = 54

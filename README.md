@@ -49,7 +49,7 @@ Shoal writes one `<ligand>_out.pdbqt` file per input. Use unique ligand basename
 | --- | ---: | --- |
 | `--scoring` | Vina | Scoring function for search and refinement. |
 | `--starts` | 2,048 | Initial candidate poses per ligand. Increase for a broader search. |
-| `--steps` | 120 | Relaxation iterations in each search round. |
+| `--steps` | 60 | Relaxation iterations in each search round. |
 | `--rounds` | 3 | Reseeding rounds after the initial search. |
 | `--finalists` | 48 | Candidate poses retained for reseeding and final refinement. |
 | `--refine-steps` | 54 | Iterations in the final pose refinement. |
@@ -62,7 +62,7 @@ Each worker receives a **disjoint** set of ligands and creates its own GPU conte
 
 The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
 
-For higher throughput on NVIDIA, use the shallower screen below. Re-dock selected hits with the default or a larger search budget when pose quality matters.
+The fastest measured screening setting on the RTX 4090 used 512 starts and 60 steps with NVIDIA warp reduction. Use this setting for a faster first pass. Increase the search budget when re-docking selected hits.
 
 ```sh
 shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked --num-modes 1 --workers 7 --batch 16 --starts 512 --steps 60 --auto-stage --warp-reduce
@@ -143,13 +143,14 @@ Each RTX 4090 run screened the same 10,000 prepared ZINC ligands against 2BM2 wi
 
 | Search settings | Wall time | Ligands/s | GPU utilization | Peak VRAM |
 | --- | ---: | ---: | ---: | ---: |
-| NVIDIA throughput, 512 starts / 60 steps | 31.71 s | 315 | 91% | 2,661 MiB |
+| **Default, 2,048 starts / 60 steps** | 62.88 s | **159** | 94% | 2,755 MiB |
+| **Fastest measured, 512 starts / 60 steps with NVIDIA warp reduction** | 34.37 s | **291** | 92% | 2,659 MiB |
 | NVIDIA, 1,024 starts / 60 steps | 42.76 s | 234 | 95% | 2,687 MiB |
 | NVIDIA, 1,024 starts / 120 steps | 59.67 s | 168 | 96% | 2,681 MiB |
 | NVIDIA, 2,048 starts / 60 steps | 61.22 s | 163 | 96% | 2,749 MiB |
-| Default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
+| v0.1.0 default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
 
-All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The NVIDIA settings enabled warp reduction and automatic staging, which selected fixed refinement at these budgets. The default uses fixed refinement and portable energy reduction. The 512/60 and default runs used a local build of the tagged release. The other runs used the downloaded Windows release bundle.
+All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The default settings use fixed refinement and portable reduction. The NVIDIA runs enabled warp reduction and automatic staging, which selected fixed refinement at these budgets. The first two rows are the v0.1.1 verification runs. The other rows are from v0.1.0, which also reached 315 ligands/s in an earlier 512/60 run.
 
 ## Example provenance
 
