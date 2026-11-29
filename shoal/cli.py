@@ -234,7 +234,7 @@ def _open_session(args, center, size, *, map_storage=None):
 @contextmanager
 def _prepare_shared_maps(args, center, size):
     """Build the maps once and keep the exported allocation live for all workers."""
-    from ._shared_maps import SharedMaps, allocate_handle, imported_buffer
+    from ._shared_maps import SharedMaps, allocate_handle, imported_buffer, worker_handle
 
     with ExitStack() as owner, ExitStack() as builder:
         allocation = None
@@ -250,7 +250,7 @@ def _prepare_shared_maps(args, center, size):
         session = _open_session(args, center, size, map_storage=create)
         session.prepare_maps()
         handle, size, capacity = allocation
-        shared_maps = SharedMaps(os.getpid(), handle, size, capacity, frozenset(session._mapped))
+        shared_maps = SharedMaps(os.getpid(), worker_handle(handle), size, capacity, frozenset(session._mapped))
         # Finish writes and release ownership before any child acquires the maps.
         builder.close()
         del session
@@ -453,7 +453,7 @@ def _worker_shared_maps(args, center, size):
 
     if not supports_sharing(_device(args.device)):
         if args.share_receptor_maps is True:
-            raise SharedMapsUnavailable("Shared receptor maps require Windows and an NVIDIA GPU with OpenCL external-memory support")
+            raise SharedMapsUnavailable("Shared receptor maps require a supported NVIDIA Windows or Linux driver")
         yield None
         return
 

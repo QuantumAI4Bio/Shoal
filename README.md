@@ -82,7 +82,7 @@ Open `scores.csv` in the output directory for one row per input in input order. 
 
 Each worker receives a **disjoint** set of ligands and creates its own GPU context. Shoal starts at most one worker per full batch. Single-ligand runs stay in one process. Set `--workers 1` to use one GPU context. If a GPU has limited memory, try fewer workers or a smaller batch cap.
 
-With multiple workers, Shoal automatically shares one read-only copy of the receptor maps on Windows NVIDIA GPUs with the required OpenCL external-memory extensions and a CUDA 12.8 or newer driver interface. On Linux, macOS, and other configurations, workers use private maps. Use `--no-share-receptor-maps` to request private maps or `--share-receptor-maps` to require sharing in a multi-worker run.
+With multiple workers, Shoal automatically shares one read-only copy of the receptor maps on Windows NVIDIA GPUs with the required OpenCL external-memory extensions and a CUDA 12.8 or newer driver interface. On Linux with a compatible NVIDIA driver, use `--share-receptor-maps` to enable sharing through the driver's external-memory file descriptor support. The Linux default and macOS use private maps. Use `--no-share-receptor-maps` to request private maps on Windows.
 
 The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
 
