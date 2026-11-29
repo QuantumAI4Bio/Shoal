@@ -385,7 +385,7 @@ class DockingSession:
     def __init__(self, receptor=None, center=None, size=None, spacing=None, device=None, *,
                  kernel_variant="ranked", profile=False, shapes=True, sort_batches=True,
                  batched_select=True, warp_reduce=False, scoring="vina", vina_weights=None,
-                 maps=None, flex=None):
+                 maps=None, flex=None, _map_storage=None):
         """Validate inputs and initialize the GPU program, receptor buffers, and maps."""
         start = time.perf_counter()
         if scoring not in SCORING_FUNCTIONS:
@@ -519,7 +519,8 @@ class DockingSession:
         memory = int(np.prod(dims)) * self._map_count * np.dtype(np.float32).itemsize
         if memory > self.device.max_mem_alloc_size:
             raise ValueError("Receptor map allocation exceeds the device's allocation limit")
-        self._maps = cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=memory)
+        self._maps = (cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=memory)
+                      if _map_storage is None else _map_storage(self, memory))
         self._mapped = set()
         self.setup_seconds = {"context_and_program": compiled - start,
                               "receptor_and_tiles": time.perf_counter() - compiled}
@@ -587,6 +588,8 @@ class DockingSession:
         elif self._smina_solvation:
             requested.add(SMINA_CHARGE_MAP)
         missing = sorted(requested - self._mapped)
+        if missing and self._maps.flags & cl.mem_flags.READ_ONLY:
+            raise RuntimeError("A required atom type is missing from the shared receptor maps")
         if self._autogrid:
             for index in missing:
                 values = self._autogrid.read(index)

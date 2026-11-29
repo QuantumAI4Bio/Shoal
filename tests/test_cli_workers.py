@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,6 +69,41 @@ def test_disjoint_worker_shards_keep_full_batches_together():
     assert [len(shard) for shard in shards] == [16, 16, 16, 16, 16, 16, 25]
     assert [job for shard in shards for job in shard] == jobs
     assert _worker_shards(jobs[:31], workers=7, batch=16) == [jobs[:31]]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_automatic_maps_use_private_buffers_on_other_platforms(monkeypatch, platform):
+    """Keep Linux and macOS on the ordinary OpenCL path without probing CUDA."""
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.sys, "platform", platform)
+        patch.setattr(cli, "_device", lambda _: pytest.fail("Unexpected GPU probe"))
+        args = cli._parser().parse_args([])
+        with cli._worker_shared_maps(args, None, None) as maps:
+            assert maps is None
+
+
+def test_automatic_maps_fall_back_on_export_failure(monkeypatch, capsys):
+    """Use private maps on driver failure and surface it when sharing is required."""
+    from shoal import _shared_maps
+
+    monkeypatch.setattr(cli, "_device", lambda _: SimpleNamespace())
+    monkeypatch.setattr(_shared_maps, "supports_sharing", lambda _: True)
+
+    def fail(*_):
+        """Simulate an unsupported allocation before any worker starts."""
+        raise _shared_maps.SharedMapsUnavailable("export failed")
+
+    monkeypatch.setattr(cli, "_prepare_shared_maps", fail)
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.sys, "platform", "win32")
+        with cli._worker_shared_maps(cli._parser().parse_args([]), None, None) as maps:
+            assert maps is None
+        with cli._worker_shared_maps(cli._parser().parse_args(["--no-share-receptor-maps"]), None, None) as maps:
+            assert maps is None
+        with pytest.raises(_shared_maps.SharedMapsUnavailable, match="export failed"):
+            with cli._worker_shared_maps(cli._parser().parse_args(["--share-receptor-maps"]), None, None):
+                pytest.fail("Forced sharing did not report failure")
+    assert "using private maps (export failed)" in capsys.readouterr().err
 
 
 def test_cli_workers_preserve_poses_and_report_invalid_inputs(tmp_path):

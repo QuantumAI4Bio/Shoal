@@ -2,8 +2,9 @@
 
 import argparse
 import csv
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import multiprocessing as mp
+import os
 from pathlib import Path
 import queue
 import sys
@@ -14,7 +15,7 @@ import pyopencl as cl
 
 from . import __version__
 from .autogrid import AutoGrid
-from .engine import SCORING_FUNCTIONS, DockingSession, Search, devices
+from .engine import SCORING_FUNCTIONS, DockingSession, Search, _device, devices
 from .gnina import GninaRescorer
 from .output import open_output
 
@@ -154,6 +155,8 @@ def _parser():
     gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
     gpu.add_argument("--workers", type=int, default=7,
                      help="maximum concurrent processes on the selected GPU (default: %(default)s)")
+    gpu.add_argument("--share-receptor-maps", action=argparse.BooleanOptionalAction, default=None,
+                     help="share one GPU map allocation across workers (automatic on supported Windows/NVIDIA)")
     gpu.add_argument("--warp-reduce", action="store_true", help="enable NVIDIA warp shuffles for energy reduction")
     gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
     gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
@@ -177,10 +180,10 @@ def _worker_shards(jobs, workers, batch):
     return shards
 
 
-def _run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path):
+def _run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path, shared_maps=None):
     """Dock one shard and convert setup errors to a nonzero exit status."""
     try:
-        return _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path)
+        return _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path, shared_maps)
     except (OSError, ValueError, RuntimeError, cl.Error) as exc:
         _log(f"shoal: {exc}", error=True)
         return 1
@@ -188,19 +191,19 @@ def _run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_
         return 130
 
 
-def _worker(args, center, size, jobs, search, candidate_modes, gnina, report_path):
+def _worker(args, center, size, jobs, search, candidate_modes, gnina, report_path, shared_maps=None):
     """Run one shard in a subprocess and return its status to the launcher."""
-    raise SystemExit(_run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path))
+    raise SystemExit(_run_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path, shared_maps))
 
 
-def _run_workers(args, center, size, shards, search, candidate_modes, gnina, report_paths):
+def _run_workers(args, center, size, shards, search, candidate_modes, gnina, report_paths, shared_maps=None):
     """Start independent workers with fresh OpenCL contexts."""
     context = mp.get_context("spawn")
     children = []
     try:
         for index, (jobs, report) in enumerate(zip(shards, report_paths, strict=True), start=1):
             child = context.Process(target=_worker, name=f"shoal-worker-{index}",
-                                    args=(args, center, size, jobs, search, candidate_modes, gnina, report))
+                                    args=(args, center, size, jobs, search, candidate_modes, gnina, report, shared_maps))
             child.start()
             children.append(child)
         failed = False
@@ -219,14 +222,83 @@ def _run_workers(args, center, size, shards, search, candidate_modes, gnina, rep
             child.close()
 
 
-def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path):
+def _open_session(args, center, size, *, map_storage=None):
+    """Create a worker or map builder with the same scoring and grid settings."""
+    return DockingSession(args.receptor, center, size, args.spacing, args.device,
+                          shapes=not args.no_shapes,
+                          sort_batches=not args.no_sort_batches, warp_reduce=args.warp_reduce,
+                          scoring=args.scoring, vina_weights=args.vina_weights, maps=args.maps,
+                          flex=args.flex, _map_storage=map_storage)
+
+
+@contextmanager
+def _prepare_shared_maps(args, center, size):
+    """Build the maps once and keep the exported allocation live for all workers."""
+    from ._shared_maps import SharedMaps, allocate_handle, imported_buffer
+
+    with ExitStack() as owner, ExitStack() as builder:
+        allocation = None
+
+        def create(session, size):
+            """Use the exportable allocation as the destination of map construction."""
+            nonlocal allocation
+            handle, capacity = owner.enter_context(allocate_handle(session.device, size))
+            allocation = handle, size, capacity
+            return builder.enter_context(imported_buffer(
+                session.context, session.queue, handle, capacity, read_only=False))
+
+        session = _open_session(args, center, size, map_storage=create)
+        session.prepare_maps()
+        handle, size, capacity = allocation
+        shared_maps = SharedMaps(os.getpid(), handle, size, capacity, frozenset(session._mapped))
+        # Finish writes and release ownership before any child acquires the maps.
+        builder.close()
+        del session
+        _log(f"Shared receptor maps: one {size / 2**20:.2f} MiB allocation "
+             f"({capacity / 2**20:.2f} MiB reserved)")
+        yield shared_maps
+
+
+@contextmanager
+def _worker_maps(args, center, size, shared_maps):
+    """Attach the immutable parent buffer, with a private fallback in automatic mode."""
+    if shared_maps is None:
+        yield _open_session(args, center, size)
+        return
+
+    from ._shared_maps import SharedMapsUnavailable, duplicate_handle, imported_buffer
+
+    with ExitStack() as maps:
+        try:
+            handle = maps.enter_context(duplicate_handle(shared_maps.owner_pid, shared_maps.handle))
+
+            def attach(session, size):
+                """Import the parent's allocation into this worker's context."""
+                if size != shared_maps.size:
+                    raise SharedMapsUnavailable("Worker receptor map size differs from the shared maps")
+                return maps.enter_context(imported_buffer(
+                    session.context, session.queue, handle, shared_maps.capacity, read_only=True))
+
+            session = _open_session(args, center, size, map_storage=attach)
+        except (OSError, AttributeError, SharedMapsUnavailable, cl.Error) as exc:
+            if args.share_receptor_maps is True:
+                raise
+            maps.close()
+            _log(f"Shared receptor maps unavailable to worker; using private maps ({exc})", error=True)
+            session = _open_session(args, center, size)
+        else:
+            session._mapped.update(shared_maps.atom_types)
+        yield session
+
+
+def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report_path, shared_maps=None):
+    """Dock one shard while keeping its private or borrowed map allocation live."""
+    with _worker_maps(args, center, size, shared_maps) as session:
+        return _dock_jobs(session, args, jobs, search, candidate_modes, gnina, report_path)
+
+
+def _dock_jobs(session, args, jobs, search, candidate_modes, gnina, report_path):
     """Reuse one session across a shard and overlap pose output with docking."""
-    session = DockingSession(
-        args.receptor, center, size, args.spacing, args.device,
-        shapes=not args.no_shapes, sort_batches=not args.no_sort_batches,
-        warp_reduce=args.warp_reduce, scoring=args.scoring,
-        vina_weights=args.vina_weights, maps=args.maps, flex=args.flex,
-    )
     setup = sum(session.setup_seconds.values())
     _log(f"{session.device.name}  |  setup {setup * 1000:.1f} ms")
     failures = 0
@@ -370,6 +442,32 @@ def _write_summary(path, shards, report_paths, *, overwrite):
     return successes == total
 
 
+@contextmanager
+def _worker_shared_maps(args, center, size):
+    """Choose a single shared map only on supported Windows/NVIDIA configurations."""
+    if args.share_receptor_maps is False or (args.share_receptor_maps is None and sys.platform != "win32"):
+        yield None
+        return
+
+    from ._shared_maps import SharedMapsUnavailable, supports_sharing
+
+    if not supports_sharing(_device(args.device)):
+        if args.share_receptor_maps is True:
+            raise SharedMapsUnavailable("Shared receptor maps require Windows and an NVIDIA GPU with OpenCL external-memory support")
+        yield None
+        return
+
+    with ExitStack() as owner:
+        try:
+            maps = owner.enter_context(_prepare_shared_maps(args, center, size))
+        except (OSError, AttributeError, SharedMapsUnavailable, cl.Error) as exc:
+            if args.share_receptor_maps is True:
+                raise
+            _log(f"Shared receptor maps unavailable; using private maps ({exc})", error=True)
+            maps = None
+        yield maps
+
+
 def _dispatch(args, center, size, shards, search, candidate_modes, gnina, summary):
     """Run the workers and publish one library CSV without sharing open files."""
     temporary = TemporaryDirectory(prefix="shoal-scores-") if summary is not None else nullcontext(None)
@@ -378,7 +476,9 @@ def _dispatch(args, center, size, shards, search, candidate_modes, gnina, summar
         if len(shards) == 1:
             status = _run_shard(args, center, size, shards[0], search, candidate_modes, gnina, reports[0])
         else:
-            status = _run_workers(args, center, size, shards, search, candidate_modes, gnina, reports)
+            with _worker_shared_maps(args, center, size) as shared_maps:
+                status = _run_workers(args, center, size, shards, search, candidate_modes, gnina,
+                                      reports, shared_maps)
         if summary is not None and not _write_summary(summary, shards, reports, overwrite=args.overwrite):
             return status or 1
         return status
