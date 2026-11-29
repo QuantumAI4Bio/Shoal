@@ -1,6 +1,7 @@
 """Regression tests for CLI validation, concurrent docking, and score reports."""
 
 import csv
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -71,18 +72,34 @@ def test_disjoint_worker_shards_keep_full_batches_together():
     assert _worker_shards(jobs[:31], workers=7, batch=16) == [jobs[:31]]
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_automatic_maps_use_private_buffers_on_other_platforms(monkeypatch, platform):
-    """Keep Linux and macOS on the ordinary OpenCL path without probing CUDA."""
+def test_automatic_maps_use_private_buffers_on_macos(monkeypatch):
+    """Keep macOS on the ordinary OpenCL path without probing CUDA."""
     with monkeypatch.context() as patch:
-        patch.setattr(cli.sys, "platform", platform)
+        patch.setattr(cli.sys, "platform", "darwin")
         patch.setattr(cli, "_device", lambda _: pytest.fail("Unexpected GPU probe"))
         args = cli._parser().parse_args([])
         with cli._worker_shared_maps(args, None, None) as maps:
             assert maps is None
 
 
-def test_automatic_maps_fall_back_on_export_failure(monkeypatch, capsys):
+def test_linux_automatic_maps_require_descriptor_support(monkeypatch):
+    """Use shared maps automatically only when the driver supports Linux FD imports."""
+    device = SimpleNamespace(vendor_id=0x10DE, extensions="cl_khr_external_memory cl_khr_pci_bus_info")
+    exported = object()
+    monkeypatch.setattr(cli, "_device", lambda _: device)
+    monkeypatch.setattr(cli, "_prepare_shared_maps", lambda *_: nullcontext(exported))
+    args = cli._parser().parse_args([])
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.sys, "platform", "linux")
+        with cli._worker_shared_maps(args, None, None) as maps:
+            assert maps is None
+        device.extensions += " cl_khr_external_memory_opaque_fd"
+        with cli._worker_shared_maps(args, None, None) as maps:
+            assert maps is exported
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_automatic_maps_fall_back_on_export_failure(monkeypatch, capsys, platform):
     """Use private maps on driver failure and surface it when sharing is required."""
     from shoal import _shared_maps
 
@@ -95,7 +112,7 @@ def test_automatic_maps_fall_back_on_export_failure(monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "_prepare_shared_maps", fail)
     with monkeypatch.context() as patch:
-        patch.setattr(cli.sys, "platform", "win32")
+        patch.setattr(cli.sys, "platform", platform)
         with cli._worker_shared_maps(cli._parser().parse_args([]), None, None) as maps:
             assert maps is None
         with cli._worker_shared_maps(cli._parser().parse_args(["--no-share-receptor-maps"]), None, None) as maps:

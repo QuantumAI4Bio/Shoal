@@ -156,7 +156,7 @@ def _parser():
     gpu.add_argument("--workers", type=int, default=7,
                      help="maximum concurrent processes on the selected GPU (default: %(default)s)")
     gpu.add_argument("--share-receptor-maps", action=argparse.BooleanOptionalAction, default=None,
-                     help="share one GPU map allocation across workers (automatic on supported Windows/NVIDIA)")
+                     help="share one GPU map allocation across workers (automatic on supported NVIDIA Windows/Linux)")
     gpu.add_argument("--warp-reduce", action="store_true", help="enable NVIDIA warp shuffles for energy reduction")
     gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
     gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
@@ -444,8 +444,8 @@ def _write_summary(path, shards, report_paths, *, overwrite):
 
 @contextmanager
 def _worker_shared_maps(args, center, size):
-    """Choose a single shared map only on supported Windows/NVIDIA configurations."""
-    if args.share_receptor_maps is False or (args.share_receptor_maps is None and sys.platform != "win32"):
+    """Choose one shared allocation on supported NVIDIA Windows or Linux systems."""
+    if args.share_receptor_maps is False or (args.share_receptor_maps is None and sys.platform not in ("win32", "linux")):
         yield None
         return
 
