@@ -94,6 +94,21 @@ shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir 
 
 Use `shoal --help` for the full option list and [RTX 4090 verification](#rtx-4090-verification) for throughput across search budgets.
 
+### Tune GPU batch settings (optional)
+
+Run `shoal autotune` when you want to measure the best worker count and batch size for a large screen. Installation and ordinary docking use the regular defaults. The pilot takes the receptor, box, and a representative ligand library or index.
+
+```sh
+shoal autotune --receptor receptor.pdbqt --config box.txt --ligand-dir ligands \
+  --starts 2048 --steps 60 --num-modes 1 --report tuning.json
+```
+
+The tuner tests combinations of worker counts and batch sizes on the same sample of up to 1,024 ligands. It repeats the two fastest configurations and prints the recommended `--workers` and `--batch` values based on completed ligands per second. Timings include worker startup, so use a larger `--sample-size` if startup dominates a pilot for a long screen. Pilot poses are written to temporary directories. The optional JSON report records the search settings and trial timings alongside the recommendation. Use `shoal autotune --help` to see all calibration options.
+
+**Rerun the tuner whenever you change `--starts` or `--steps`.** Use the same search, scoring, and output settings as the production screen. Run both with fixed refinement or both with `--staged` so the search stays consistent across batch sizes. Rerun for a different GPU or VM shape, or when the receptor or ligand library changes substantially.
+
+For GCP Batch, run the pilot once on a representative VM for each GPU and VM configuration. Copy the printed `--workers` and `--batch` values into the ordinary Shoal docking command in that job's configuration. All tasks and Spot replacements can reuse those flags. Assign one Shoal command to each GPU and let Shoal distribute that task's ligand shard across its own workers.
+
 ## Choose a scoring function
 
 `--scoring` selects the function used for pose search and refinement. Use the same scoring function when comparing scores across compounds.

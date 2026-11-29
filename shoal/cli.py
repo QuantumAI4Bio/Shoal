@@ -66,7 +66,7 @@ def _log(message, *, error=False):
         pass
 
 
-def _drain(pending, failures, *, overwrite=True, outcomes=None):
+def _drain(pending, failures, *, overwrite=True, outcomes=None, quiet=False):
     """Write finished results off the docking thread, preserving their order."""
     while True:
         item = pending.get()
@@ -86,6 +86,8 @@ def _drain(pending, failures, *, overwrite=True, outcomes=None):
             continue
         if outcomes is not None:
             outcomes[path] = (best.affinity, "ok", "", best.cnn_score)
+        if quiet:
+            continue
         timing = result.seconds
         per_ligand = timing["total"] / timing.get("jobs", 1)
         cnn = f"  CNNscore {best.cnn_score:.4f}" if best.cnn_score is not None else ""
@@ -93,11 +95,16 @@ def _drain(pending, failures, *, overwrite=True, outcomes=None):
              f"{per_ligand * 1000:.1f} ms  (maps {timing['maps'] * 1000:.1f} ms)  {path}")
 
 
-def _parser():
+def _parser(*, tuning=False):
     """Define CLI options and source the search defaults from Search."""
-    parser = argparse.ArgumentParser(description="Dock prepared PDBQT ligands on an OpenCL GPU.")
+    description = ("Measure GPU batch throughput on a sample of prepared PDBQT ligands."
+                   if tuning else "Dock prepared PDBQT ligands on an OpenCL GPU.")
+    parser = argparse.ArgumentParser(
+        prog="shoal autotune" if tuning else None, description=description,
+        epilog=None if tuning else "For optional batch tuning, run shoal autotune --help.",
+    )
     parser.add_argument("--version", action="version", version=f"Shoal {__version__}")
-    inputs = parser.add_argument_group("Docking inputs and outputs")
+    inputs = parser.add_argument_group("Docking inputs" if tuning else "Docking inputs and outputs")
     receptor = inputs.add_mutually_exclusive_group()
     receptor.add_argument("--receptor", type=Path, help="rigid receptor PDBQT for receptor-based scoring")
     receptor.add_argument("--maps", type=Path, help="AutoGrid map prefix for AutoDock4")
@@ -110,12 +117,13 @@ def _parser():
     inputs.add_argument("--center", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box center in Å")
     inputs.add_argument("--size", nargs=3, type=float, metavar=("X", "Y", "Z"), help="box dimensions in Å")
     inputs.add_argument("--spacing", type=float, help="receptor-based map spacing in Å (default: 0.375)")
-    outputs = inputs.add_mutually_exclusive_group()
-    outputs.add_argument("--out", type=Path, help="output PDBQT for one ligand")
-    outputs.add_argument("--out-dir", type=Path,
-                         help="directory for <ligand>_out.pdbqt files (library default: ./docked)")
-    inputs.add_argument("--summary", type=Path, help="score CSV path (library default: <out-dir>/scores.csv)")
-    inputs.add_argument("--overwrite", action="store_true", help="replace existing pose and score files")
+    if not tuning:
+        outputs = inputs.add_mutually_exclusive_group()
+        outputs.add_argument("--out", type=Path, help="output PDBQT for one ligand")
+        outputs.add_argument("--out-dir", type=Path,
+                             help="directory for <ligand>_out.pdbqt files (library default: ./docked)")
+        inputs.add_argument("--summary", type=Path, help="score CSV path (library default: <out-dir>/scores.csv)")
+        inputs.add_argument("--overwrite", action="store_true", help="replace existing pose and score files")
 
     scoring = parser.add_argument_group("Scoring")
     scoring.add_argument("--scoring", choices=SCORING_FUNCTIONS, default="vina",
@@ -146,20 +154,26 @@ def _parser():
     staging = search.add_mutually_exclusive_group()
     staging.add_argument("--staged", action="store_true",
                          help="relax every candidate briefly, then continue selected poses (default: fixed refinement)")
-    staging.add_argument("--auto-stage", action="store_true",
-                         help="choose staged refinement from the budget and effective first batch per worker")
+    if not tuning:
+        staging.add_argument("--auto-stage", action="store_true",
+                             help="choose staged refinement from the budget and effective first batch per worker")
 
     gpu = parser.add_argument_group("GPU scheduling")
-    gpu.add_argument("--list-devices", action="store_true", help="list OpenCL GPUs and exit")
     gpu.add_argument("--device", help="GPU index or unique name substring (default: prefer a discrete GPU)")
-    gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
-    gpu.add_argument("--workers", type=int, default=7,
-                     help="maximum concurrent processes on the selected GPU (default: %(default)s)")
+    if not tuning:
+        gpu.add_argument("--list-devices", action="store_true", help="list OpenCL GPUs and exit")
+        gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
+        gpu.add_argument("--workers", type=int, default=7,
+                         help="maximum concurrent processes on the selected GPU (default: %(default)s)")
     gpu.add_argument("--share-receptor-maps", action=argparse.BooleanOptionalAction, default=None,
                      help="share one GPU map allocation across workers (automatic on supported NVIDIA Windows/Linux)")
     gpu.add_argument("--warp-reduce", action="store_true", help="enable NVIDIA warp shuffles for energy reduction")
     gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
     gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
+    if tuning:
+        from .autotune import add_options
+
+        add_options(parser)
     return parser
 
 
@@ -299,8 +313,10 @@ def _dock_shard(args, center, size, jobs, search, candidate_modes, gnina, report
 
 def _dock_jobs(session, args, jobs, search, candidate_modes, gnina, report_path):
     """Reuse one session across a shard and overlap pose output with docking."""
-    setup = sum(session.setup_seconds.values())
-    _log(f"{session.device.name}  |  setup {setup * 1000:.1f} ms")
+    quiet = getattr(args, "quiet", False)
+    if not quiet:
+        setup = sum(session.setup_seconds.values())
+        _log(f"{session.device.name}  |  setup {setup * 1000:.1f} ms")
     failures = 0
     outcomes = {} if report_path is not None else None
     # Parse on the docking thread to avoid GIL contention with a Python reader.
@@ -325,7 +341,7 @@ def _dock_jobs(session, args, jobs, search, candidate_modes, gnina, report_path)
     write_failures = []
     pending = queue.Queue(maxsize=4 * args.batch)
     writer = threading.Thread(target=_drain, args=(pending, write_failures),
-                              kwargs={"overwrite": args.overwrite, "outcomes": outcomes}, daemon=True)
+                              kwargs={"overwrite": args.overwrite, "outcomes": outcomes, "quiet": quiet}, daemon=True)
     writer.start()
 
     # One batched launch covers several ligands against the shared maps.
@@ -363,8 +379,8 @@ def _dock_jobs(session, args, jobs, search, candidate_modes, gnina, report_path)
     return int(failures + len(write_failures) > 0)
 
 
-def _plan_outputs(args, gnina):
-    """Validate supplied files and choose distinct pose and report destinations."""
+def _ligand_paths(args):
+    """Collect ligand paths in the order used for docking or tuning."""
     ligands = list(args.ligand or [])
     if args.ligand_dir is not None:
         if not args.ligand_dir.is_dir():
@@ -377,6 +393,12 @@ def _plan_outputs(args, gnina):
         ligands.extend(read_index(args.ligand_index))
     if not ligands:
         raise ValueError("Supply at least one ligand with --ligand, --ligand-dir, or --ligand-index")
+    return ligands
+
+
+def _plan_outputs(args, gnina):
+    """Validate supplied files and choose distinct pose and report destinations."""
+    ligands = _ligand_paths(args)
     if args.out is not None and len(ligands) != 1:
         raise ValueError("Use --out-dir for multiple ligands")
 
@@ -486,10 +508,12 @@ def _dispatch(args, center, size, shards, search, candidate_modes, gnina, summar
 
 def main(argv=None):
     """Run the CLI and return a process exit status."""
-    parser = _parser()
-    args = parser.parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    tuning = argv[:1] == ["autotune"]
+    parser = _parser(tuning=tuning)
+    args = parser.parse_args(argv[1:] if tuning else argv)
     try:
-        if args.list_devices:
+        if not tuning and args.list_devices:
             available = devices()
             if not available:
                 raise ValueError("No OpenCL GPU found. Install your GPU's OpenCL runtime and try again")
@@ -520,15 +544,20 @@ def main(argv=None):
             gnina = GninaRescorer(args.gnina_rescore, gnina_receptor, args.gnina_model or "default")
         elif args.gnina_model is not None or args.gnina_receptor is not None:
             parser.error("--gnina-model and --gnina-receptor require --gnina-rescore")
-        if args.batch < 1:
-            parser.error("--batch must be positive")
-        if args.workers < 1:
-            parser.error("--workers must be positive")
+        if not tuning:
+            if args.batch < 1:
+                parser.error("--batch must be positive")
+            if args.workers < 1:
+                parser.error("--workers must be positive")
         search = Search(args.starts, args.steps, args.rounds, args.finalists,
-                        args.refine_steps, staged="auto" if args.auto_stage else args.staged)
+                        args.refine_steps, staged="auto" if not tuning and args.auto_stage else args.staged)
         if not 1 <= args.num_modes <= search.finalists:
             parser.error("--num-modes must be between 1 and --finalists")
         candidate_modes = max(args.num_modes, min(9, search.finalists)) if gnina else args.num_modes
+        if tuning:
+            from .autotune import tune
+
+            return tune(args, center, size, search, candidate_modes, gnina)
         jobs, summary = _plan_outputs(args, gnina)
         shards = _worker_shards(jobs, args.workers, args.batch)
         _log(f"Docking {len(jobs)} ligand(s) with {len(shards)} worker(s), "
