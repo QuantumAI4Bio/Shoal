@@ -160,9 +160,9 @@ def _parser(*, tuning=False):
 
     gpu = parser.add_argument_group("GPU scheduling")
     gpu.add_argument("--device", help="GPU index or unique name substring (default: prefer a discrete GPU)")
+    gpu.add_argument("--backend", choices=("opencl", "cuda"), default="opencl",
+                     help="GPU compute backend (CUDA is experimental)")
     if not tuning:
-        gpu.add_argument("--backend", choices=("opencl", "cuda"), default="opencl",
-                         help="GPU compute backend (CUDA is experimental)")
         gpu.add_argument("--list-devices", action="store_true", help="list GPUs for the selected backend and exit")
         gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
         gpu.add_argument("--workers", type=int, default=7,
@@ -173,7 +173,6 @@ def _parser(*, tuning=False):
     gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
     gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
     if tuning:
-        parser.set_defaults(backend="opencl")
         from .autotune import add_options
 
         add_options(parser)

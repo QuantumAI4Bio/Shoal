@@ -55,6 +55,7 @@ def _report(args, search, gpu, sample_size, winner, measurements):
     """Write search settings and trial timings for reuse on equivalent batch workers."""
     report = {
         "shoal_version": __version__,
+        "backend": args.backend,
         "gpu": gpu.name,
         "driver": gpu.driver_version,
         "sample_size": sample_size,
@@ -62,6 +63,7 @@ def _report(args, search, gpu, sample_size, winner, measurements):
             "starts": search.starts, "steps": search.steps, "rounds": search.rounds,
             "finalists": search.finalists, "refine_steps": search.refine_steps,
             "staged": search.staged, "scoring": args.scoring, "num_modes": args.num_modes,
+            "warp_reduce": args.warp_reduce,
         },
         "recommendation": {
             "workers": winner[0], "batch": winner[1],
@@ -103,8 +105,9 @@ def tune(args, center, size, search, num_modes, gnina):
         if not ligand.is_file():
             raise ValueError(f"Input file does not exist or is not a file: {ligand}")
 
-    gpu = _device(args.device)
-    _log(f"Tuning {gpu.name} with {count} ligands, {search.starts} starts, {search.steps} steps")
+    gpu = _device(args.device, args.backend)
+    _log(f"Tuning {gpu.name} ({args.backend}) with {count} ligands, "
+         f"{search.starts} starts, {search.steps} steps")
     warmup = sample[:8]
     if _trial(args, center, size, warmup, search, num_modes, gnina, 1, len(warmup)) is None:
         raise ValueError("Calibration warm-up failed. Check the input files and GPU output above")

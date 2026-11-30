@@ -28,6 +28,8 @@ def _checked(result):
 def devices():
     """List CUDA devices with the limits needed by the docking scheduler."""
     _checked(driver.cuInit(0))
+    version = _checked(driver.cuDriverGetVersion())
+    driver_version = f"CUDA API {version // 1000}.{version % 1000 // 10}"
     attributes = driver.CUdevice_attribute
     found = []
     for ordinal in range(_checked(driver.cuDeviceGetCount())):
@@ -41,7 +43,7 @@ def devices():
         )
         memory = _checked(driver.cuDeviceTotalMem(handle))
         found.append(SimpleNamespace(
-            handle=handle, name=name, architecture=f"sm_{major}{minor}",
+            handle=handle, name=name, architecture=f"sm_{major}{minor}", driver_version=driver_version,
             platform=SimpleNamespace(name="CUDA"), vendor_id=0x10DE,
             host_unified_memory=False, global_mem_size=memory, max_mem_alloc_size=memory,
             mem_base_addr_align=128, max_work_group_size=_checked(driver.cuDeviceGetAttribute(
