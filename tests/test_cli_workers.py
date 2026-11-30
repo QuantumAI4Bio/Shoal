@@ -82,6 +82,16 @@ def test_automatic_maps_use_private_buffers_on_macos(monkeypatch):
             assert maps is None
 
 
+def test_cuda_workers_use_private_maps(monkeypatch, capsys):
+    """Do not probe OpenCL map sharing for a CUDA worker."""
+    monkeypatch.setattr(cli, "_device", lambda _: pytest.fail("Unexpected OpenCL GPU probe"))
+    args = cli._parser().parse_args(["--backend", "cuda"])
+    with cli._worker_shared_maps(args, None, None) as maps:
+        assert maps is None
+    assert cli.main(["--backend", "cuda", "--share-receptor-maps"]) == 1
+    assert "--share-receptor-maps requires --backend opencl" in capsys.readouterr().err
+
+
 def test_linux_automatic_maps_require_descriptor_support(monkeypatch):
     """Use shared maps automatically only when the driver supports Linux FD imports."""
     device = SimpleNamespace(vendor_id=0x10DE, extensions="cl_khr_external_memory cl_khr_pci_bus_info")

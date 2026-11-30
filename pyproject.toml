@@ -5,12 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "shoal"
 dynamic = ["version"]
-description = "OpenCL multistart docking for prepared PDBQT ligands"
+description = "GPU multistart docking for prepared PDBQT ligands"
 readme = "README.md"
 license = "GPL-2.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "pyopencl>=2024.3"]
+
+[project.optional-dependencies]
+cuda = ["cuda-bindings>=12.9.6,<13", "nvidia-cuda-nvrtc-cu12>=12.9.86,<13"]
 
 [project.scripts]
 shoal = "shoal.__main__:main"
@@ -22,4 +25,4 @@ packages = ["shoal"]
 version = {attr = "shoal.__version__"}
 
 [tool.setuptools.package-data]
-shoal = ["*.cl"]
+shoal = ["*.cl", "*.cuh"]

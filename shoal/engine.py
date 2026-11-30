@@ -211,13 +211,30 @@ class _Candidates:
 
     states: np.ndarray
     scores: np.ndarray
-    positions: cl.Buffer | None
+    positions: object | None
     atoms: int
     coords: np.ndarray | None = None
 
 
-def devices():
-    """List GPUs exposed by the installed OpenCL implementations."""
+def _compute_api(backend):
+    """Select the GPU API and load CUDA dependencies only when requested."""
+    if backend == "opencl":
+        return cl
+    if backend == "cuda":
+        try:
+            from . import _cuda_backend
+        except ImportError as exc:
+            raise RuntimeError(
+                'The CUDA backend requires a source installation with pip install -e ".[cuda]"'
+            ) from exc
+        return _cuda_backend
+    raise ValueError(f"Unknown GPU backend {backend!r}")
+
+
+def devices(backend="opencl"):
+    """List GPUs exposed by the selected compute runtime."""
+    if backend != "opencl":
+        return _compute_api(backend).devices()
     try:
         return [device for platform in cl.get_platforms()
                 for device in platform.get_devices(device_type=cl.device_type.ALL)
@@ -226,9 +243,9 @@ def devices():
         raise RuntimeError("No OpenCL platform found. Install an OpenCL-capable GPU driver.") from exc
 
 
-def _device(selector):
+def _device(selector, backend="opencl"):
     """Select a GPU by index or unique name, preferring discrete hardware by default."""
-    available = devices()
+    available = devices(backend)
     if selector is None and available:
         # Prefer a discrete card on systems that expose an integrated GPU too.
         return max(available, key=lambda dev: (
@@ -242,7 +259,7 @@ def _device(selector):
         matching = [dev for dev in available if str(selector).casefold() in dev.name.casefold()]
         if len(matching) == 1:
             return matching[0]
-    raise ValueError("Select an available OpenCL GPU with --list-devices and --device")
+    raise ValueError(f"Select an available {backend} GPU with --list-devices and --device")
 
 
 def _xyz(value, label):
@@ -385,9 +402,12 @@ class DockingSession:
     def __init__(self, receptor=None, center=None, size=None, spacing=None, device=None, *,
                  kernel_variant="ranked", profile=False, shapes=True, sort_batches=True,
                  batched_select=True, warp_reduce=False, scoring="vina", vina_weights=None,
-                 maps=None, flex=None, _map_storage=None):
+                 maps=None, flex=None, backend="opencl", _map_storage=None):
         """Validate inputs and initialize the GPU program, receptor buffers, and maps."""
         start = time.perf_counter()
+        self._api = _compute_api(backend)
+        if _map_storage is not None and backend != "opencl":
+            raise ValueError("Cross-process receptor-map sharing is available on OpenCL")
         if scoring not in SCORING_FUNCTIONS:
             raise ValueError(f"Unknown scoring function {scoring!r}")
         self.scoring = scoring
@@ -430,7 +450,7 @@ class DockingSession:
         origin = self.center - (dims - 1).astype(np.float32) * self.spacing / 2
         self._origin = cl.cltypes.make_float4(*origin, 0.0)
         self._dims = cl.cltypes.make_int4(*dims, int(np.prod(dims)))
-        self.device = _device(device)
+        self.device = _device(device, backend)
         if self.device.max_work_group_size < _TILE_LANES:
             raise ValueError(f"{self.device.name} cannot run {_TILE_LANES}-lane grid workgroups")
         if kernel_variant not in _VARIANTS:
@@ -438,8 +458,8 @@ class DockingSession:
         self.kernel_variant = kernel_variant
         self._queue_properties = cl.command_queue_properties.PROFILING_ENABLE if profile else 0
         self._gpu_seconds = {} if profile else None
-        self.context = cl.Context([self.device])
-        self.queue = cl.CommandQueue(self.context, properties=self._queue_properties)
+        self.context = self._api.Context([self.device])
+        self.queue = self._api.CommandQueue(self.context, properties=self._queue_properties)
         self._source = Path(__file__).with_name("docking.cl").read_text(encoding="utf-8")
         self._build_options = ["-cl-std=CL1.2"]
         if scoring != "vina":
@@ -450,9 +470,9 @@ class DockingSession:
                                    for name, value in zip(_VINA_WEIGHT_NAMES, weights))
         if warp_reduce:
             if self.device.vendor_id != 0x10DE:
-                raise ValueError("Warp reduction requires an NVIDIA OpenCL GPU")
+                raise ValueError("Warp reduction requires an NVIDIA GPU")
             self._build_options.append("-DSHOAL_WARP_REDUCE")
-        self.program = cl.Program(
+        self.program = self._api.Program(
             self.context, _batch_source(self._source)).build(options=self._build_options)
         # Programs are shareable between queues; bound kernels are not.
         self._programs = {_SHAPES[-1]: self.program}
@@ -519,7 +539,7 @@ class DockingSession:
         memory = int(np.prod(dims)) * self._map_count * np.dtype(np.float32).itemsize
         if memory > self.device.max_mem_alloc_size:
             raise ValueError("Receptor map allocation exceeds the device's allocation limit")
-        self._maps = (cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=memory)
+        self._maps = (self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=memory)
                       if _map_storage is None else _map_storage(self, memory))
         self._mapped = set()
         self.setup_seconds = {"context_and_program": compiled - start,
@@ -548,11 +568,11 @@ class DockingSession:
                                         f"#define MAX_TORSIONS {shape[1]}")
                 if source == self._source:
                     raise RuntimeError("Expected the shape constants in the OpenCL source")
-                program = cl.Program(self.context,
+                program = self._api.Program(self.context,
                                      _batch_source(source)).build(options=self._build_options)
                 self._programs[shape] = program
-            self._kernels[shape] = (cl.Kernel(program, "relax"),
-                                    cl.Kernel(program, "relax_batch"))
+            self._kernels[shape] = (self._api.Kernel(program, "relax"),
+                                    self._api.Kernel(program, "relax_batch"))
         return self._kernels[shape]
 
     def scratch_bytes(self, shape=None):
@@ -566,7 +586,7 @@ class DockingSession:
         array = np.ascontiguousarray(array)
         if not array.size:
             array = np.zeros(1, dtype=array.dtype)
-        return cl.Buffer(self.context, cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
+        return self._api.Buffer(self.context, cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR,
                          hostbuf=array)
 
     def _record_event(self, phase, event):
@@ -593,7 +613,7 @@ class DockingSession:
         if self._autogrid:
             for index in missing:
                 values = self._autogrid.read(index)
-                event = cl.enqueue_copy(self.queue, self._maps, values,
+                event = self._api.enqueue_copy(self.queue, self._maps, values,
                                         dst_offset=index * values.nbytes)
                 event.wait()
                 self._record_event("gpu_maps", event)
@@ -611,21 +631,23 @@ class DockingSession:
 
     def fork_queue(self):
         """Give another host thread its own queue over the same GPU receptor maps."""
+        if self._api is not cl:
+            raise ValueError("Shared-map queues are available on OpenCL")
         self.prepare_maps()
         worker = copy(self)
-        worker.queue = cl.CommandQueue(self.context, properties=self._queue_properties)
+        worker.queue = self._api.CommandQueue(self.context, properties=self._queue_properties)
         # Kernel argument binding is mutable. Each queue needs its own handles.
-        worker._map_kernel = cl.Kernel(self.program, "make_maps")
+        worker._map_kernel = self._api.Kernel(self.program, "make_maps")
         # Programs are shared; this queue binds its own kernels, built on demand.
         worker._kernels = {}
         if self._cluster_kernel is not None:
-            worker._cluster_kernel = cl.Kernel(self.program, "pose_conflicts")
+            worker._cluster_kernel = self._api.Kernel(self.program, "pose_conflicts")
         if self._ranked:
-            worker._compare_poses = cl.Kernel(self.program, "compare_poses")
-            worker._keep_poses = cl.Kernel(self.program, "keep_poses")
+            worker._compare_poses = self._api.Kernel(self.program, "compare_poses")
+            worker._keep_poses = self._api.Kernel(self.program, "keep_poses")
             if self._rank_on_gpu:
-                worker._rank_blocks = cl.Kernel(self.program, "rank_blocks")
-                worker._merge_ranks = cl.Kernel(self.program, "merge_ranks")
+                worker._rank_blocks = self._api.Kernel(self.program, "rank_blocks")
+                worker._merge_ranks = self._api.Kernel(self.program, "merge_ranks")
         worker._mapped = self._mapped.copy()
         worker._gpu_seconds = {} if self._gpu_seconds is not None else None
         return worker
@@ -688,9 +710,9 @@ class DockingSession:
         scores = np.empty((len(initial), 2), dtype=np.float32)
         atoms = len(ligand.coords)
         input_buffer = self._read_buffer(initial)
-        state_buffer = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=states.nbytes)
-        score_buffer = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=scores.nbytes)
-        positions = (cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=len(initial) * atoms * 16)
+        state_buffer = self._api.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=states.nbytes)
+        score_buffer = self._api.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=scores.nbytes)
+        positions = (self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=len(initial) * atoms * 16)
                      if coordinates else None)
 
         # Limit each launch on display GPUs. Chunks write disjoint slices of
@@ -751,9 +773,9 @@ class DockingSession:
         states = np.empty(states_so_far, dtype=np.float32)
         scores = np.empty((poses_so_far, 2), dtype=np.float32)
         input_buffer = self._read_buffer(np.concatenate([state.ravel() for state in initials]))
-        state_buffer = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=states.nbytes)
-        score_buffer = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=scores.nbytes)
-        positions = (cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=coords_so_far * 16)
+        state_buffer = self._api.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=states.nbytes)
+        score_buffer = self._api.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=scores.nbytes)
+        positions = (self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=coords_so_far * 16)
                      if coordinates else None)
         metadata = self._read_buffer(np.asarray(jobs, dtype=np.int32))
 
@@ -812,7 +834,7 @@ class DockingSession:
 
     def _download(self, destination, buffer):
         """Copy data from the GPU and record the transfer under profiling."""
-        event = cl.enqueue_copy(self.queue, destination, buffer)
+        event = self._api.enqueue_copy(self.queue, destination, buffer)
         self._record_event("gpu_download", event)
 
     def _coordinates(self, candidates):
@@ -853,7 +875,7 @@ class DockingSession:
             current = order[start:start + _CLUSTER_WINDOW]
             previous = len(chosen)
             flags = np.empty((len(current), previous + len(current)), dtype=np.uint8)
-            output = cl.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=flags.nbytes)
+            output = self._api.Buffer(self.context, cl.mem_flags.WRITE_ONLY, size=flags.nbytes)
             event = self._cluster_kernel(
                 self.queue, (flags.shape[1], flags.shape[0]), None,
                 candidates.positions, heavy_buffer, order_buffer,
@@ -894,11 +916,11 @@ class DockingSession:
         """Sort pose scores on the device, breaking ties by original pose index."""
         blocks = 1 << ((len(scores) - 1) // _RANK_BLOCK).bit_length()
         padded = blocks * _RANK_BLOCK
-        first = cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=padded * 8)
+        first = self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=padded * 8)
         events = [self._rank_blocks(self.queue, (blocks * _RANK_LANES,), (_RANK_LANES,),
                                     self._read_buffer(scores), first, np.int32(len(scores)))]
         if blocks > 1:
-            second = cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=padded * 8)
+            second = self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=padded * 8)
             width = _RANK_BLOCK
             while width < padded:
                 events.append(self._merge_ranks(self.queue, (padded,), None, first, second,
@@ -912,7 +934,7 @@ class DockingSession:
         """Enqueue one window of comparisons and its ordered walk, without waiting."""
         words = (rows + 31) // 32
         pivots = (rows + count + 3) // 4 * 4
-        conflicts = cl.Buffer(self.context, cl.mem_flags.READ_WRITE, size=pivots * words * 8)
+        conflicts = self._api.Buffer(self.context, cl.mem_flags.READ_WRITE, size=pivots * words * 8)
         return (
             self._compare_poses(
                 self.queue, (words * 32, pivots), (32, 4), candidates.positions, heavy_buffer,
@@ -944,7 +966,7 @@ class DockingSession:
 
         stride = count + 2
         selected = np.zeros((len(batch), stride), dtype=np.int32)
-        selection = cl.Buffer(self.context, cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR,
+        selection = self._api.Buffer(self.context, cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR,
                               hostbuf=selected)
         state, events = [], []
         for job, mask in enumerate(heavy):
@@ -1010,7 +1032,7 @@ class DockingSession:
         cutoff = np.float32(rmsd * rmsd * len(heavy_atoms))
         tolerance = np.float32(1e-4 * cutoff)
         selected = np.zeros(count + 2, dtype=np.int32)
-        selected_buffer = cl.Buffer(
+        selected_buffer = self._api.Buffer(
             self.context, cl.mem_flags.READ_WRITE | cl.mem_flags.COPY_HOST_PTR, hostbuf=selected
         )
         selection_events = []

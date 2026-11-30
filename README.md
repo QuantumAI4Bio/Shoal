@@ -1,6 +1,6 @@
 # Shoal
 
-Shoal docks flexible ligands into a receptor binding site on an OpenCL GPU. It searches many candidate poses in parallel, refines promising poses, and reuses receptor maps across ligand batches. Selected receptor side chains can move during docking.
+Shoal docks flexible ligands into a receptor binding site on a GPU. It searches many candidate poses in parallel, refines promising poses, and reuses receptor maps across ligand batches. Selected receptor side chains can move during docking. OpenCL is the default backend. An [experimental CUDA backend](#experimental-cuda-backend) is available for NVIDIA GPUs.
 
 ## Install
 
@@ -108,6 +108,43 @@ The tuner tests combinations of worker counts and batch sizes on the same sample
 **Rerun the tuner whenever you change `--starts` or `--steps`.** Use the same search, scoring, and output settings as the production screen. Run both with fixed refinement or both with `--staged` so the search stays consistent across batch sizes. Rerun for a different GPU or VM shape, or when the receptor or ligand library changes substantially.
 
 For GCP Batch, run the pilot once on a representative VM for each GPU and VM configuration. Copy the printed `--workers` and `--batch` values into the ordinary Shoal docking command in that job's configuration. All tasks and Spot replacements can reuse those flags. Assign one Shoal command to each GPU and let Shoal distribute that task's ligand shard across its own workers.
+
+## Experimental CUDA backend
+
+Install from the repository on a machine with an NVIDIA driver compatible
+with CUDA 12.9. The Python extra includes the runtime kernel compiler.
+The commands below use the source installation. The release bundles use OpenCL.
+
+```sh
+python -m pip install -e ".[cuda]"
+python -m shoal --backend cuda --list-devices
+python -m shoal --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
+```
+
+For a ligand library, select the backend and search budget in the screening
+command:
+
+```sh
+python -m shoal --backend cuda --warp-reduce --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked-cuda --num-modes 1 --workers 7 --batch 16 --starts 512 --steps 60
+```
+
+Use `--backend opencl` to select OpenCL explicitly. CUDA compiles and caches
+its kernels on first use and gives each worker private receptor maps.
+Both backends use the same search settings and scoring options. Repeated runs
+with the same backend and seed reproduced the tested output files byte for
+byte, and the two backends can find different final poses.
+
+On a Windows RTX 4090, CUDA processed **463 ligands/s** versus **316 ligands/s**
+for OpenCL in a 10,000-ligand ZINC screen against 2BM2. Both runs used
+512 starts, 60 steps, seven workers, a batch cap of 16, and private receptor
+maps. Rates are medians of three runs including startup and pose output.
+The [benchmark script](scripts/benchmark_cuda.py) runs paired trials on your
+prepared ligands and records timing, GPU utilization, memory, and score
+differences. Choose a new output directory for each benchmark.
+
+```sh
+python scripts/benchmark_cuda.py --ligands ligands --receptor receptor.pdbqt --config box.txt --count 10000 --device 4090 --output cuda-comparison
+```
 
 ## Choose a scoring function
 

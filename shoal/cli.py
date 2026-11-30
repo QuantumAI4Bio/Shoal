@@ -161,7 +161,9 @@ def _parser(*, tuning=False):
     gpu = parser.add_argument_group("GPU scheduling")
     gpu.add_argument("--device", help="GPU index or unique name substring (default: prefer a discrete GPU)")
     if not tuning:
-        gpu.add_argument("--list-devices", action="store_true", help="list OpenCL GPUs and exit")
+        gpu.add_argument("--backend", choices=("opencl", "cuda"), default="opencl",
+                         help="GPU compute backend (CUDA is experimental)")
+        gpu.add_argument("--list-devices", action="store_true", help="list GPUs for the selected backend and exit")
         gpu.add_argument("--batch", type=int, default=16, help="ligands per worker's GPU batch (default: %(default)s)")
         gpu.add_argument("--workers", type=int, default=7,
                          help="maximum concurrent processes on the selected GPU (default: %(default)s)")
@@ -171,6 +173,7 @@ def _parser(*, tuning=False):
     gpu.add_argument("--no-shapes", action="store_true", help="always use the full-size kernel")
     gpu.add_argument("--no-sort-batches", action="store_true", help="batch ligands in input order")
     if tuning:
+        parser.set_defaults(backend="opencl")
         from .autotune import add_options
 
         add_options(parser)
@@ -242,7 +245,7 @@ def _open_session(args, center, size, *, map_storage=None):
                           shapes=not args.no_shapes,
                           sort_batches=not args.no_sort_batches, warp_reduce=args.warp_reduce,
                           scoring=args.scoring, vina_weights=args.vina_weights, maps=args.maps,
-                          flex=args.flex, _map_storage=map_storage)
+                          flex=args.flex, backend=args.backend, _map_storage=map_storage)
 
 
 @contextmanager
@@ -467,6 +470,9 @@ def _write_summary(path, shards, report_paths, *, overwrite):
 @contextmanager
 def _worker_shared_maps(args, center, size):
     """Choose one shared allocation on supported NVIDIA Windows or Linux systems."""
+    if args.backend == "cuda":
+        yield None
+        return
     if args.share_receptor_maps is False or (args.share_receptor_maps is None and sys.platform not in ("win32", "linux")):
         yield None
         return
@@ -514,12 +520,16 @@ def main(argv=None):
     args = parser.parse_args(argv[1:] if tuning else argv)
     try:
         if not tuning and args.list_devices:
-            available = devices()
+            available = devices() if args.backend == "opencl" else devices(args.backend)
             if not available:
+                if args.backend == "cuda":
+                    raise ValueError("No CUDA GPU found. Check your NVIDIA GPU driver")
                 raise ValueError("No OpenCL GPU found. Install your GPU's OpenCL runtime and try again")
             for index, gpu in enumerate(available):
                 _log(f"{index}  {gpu.name}  ({gpu.platform.name})")
             return 0
+        if args.backend == "cuda" and args.share_receptor_maps is True:
+            raise ValueError("--share-receptor-maps requires --backend opencl")
         if args.scoring == "ad4":
             if args.maps is None:
                 parser.error("AutoDock4 requires --maps")
