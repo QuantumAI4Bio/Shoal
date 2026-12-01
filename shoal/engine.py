@@ -3,6 +3,7 @@
 from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
+import sys
 import time
 from typing import Literal
 
@@ -224,9 +225,12 @@ def _compute_api(backend):
         try:
             from . import _cuda_backend
         except ImportError as exc:
-            raise RuntimeError(
-                'The CUDA backend requires a source installation with pip install -e ".[cuda]"'
-            ) from exc
+            setup = (
+                "Run the bundled Shoal executable with install-cuda to set up CUDA on Windows or Linux x86-64."
+                if getattr(sys, "frozen", False)
+                else 'Install the CUDA dependencies with pip install ".[cuda]".'
+            )
+            raise RuntimeError(setup) from exc
         return _cuda_backend
     raise ValueError(f"Unknown GPU backend {backend!r}")
 

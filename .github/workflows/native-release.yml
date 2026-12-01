@@ -56,6 +56,13 @@ jobs:
           python -m pip install --no-deps .
           python -m pytest -q
           python scripts/build_native.py --output-root dist --archive
+      # Check the optional runtime after archiving. The release remains a Shoal-only download.
+      - name: Check the CUDA runtime installer on Windows
+        if: runner.os == 'Windows'
+        run: .\dist\windows-x86_64\shoal\shoal.exe install-cuda
+      - name: Check the CUDA runtime installer on Linux
+        if: runner.os == 'Linux'
+        run: ./dist/linux-x86_64/shoal/shoal install-cuda
       - uses: actions/upload-artifact@v4
         with:
           name: shoal-${{ matrix.target }}
@@ -86,4 +93,4 @@ jobs:
           sha256sum shoal-* > SHA256SUMS.txt
           gh release create "$RELEASE_TAG" shoal-* SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Shoal $RELEASE_TAG" \
-            --notes "Native OpenCL CLI bundles with the prepared tutorials and GPL-2.0 license. Windows GPU docking was verified on an RTX 4090. Linux and macOS bundles passed build and CLI checks in CI. See the bundled README to get started."
+            --notes "Native CLI bundles with prepared tutorials and the GPL-2.0 license. Windows and Linux x86-64 bundles support optional CUDA setup with install-cuda. All bundles support OpenCL with a compatible GPU driver. See the bundled README to get started."

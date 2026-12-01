@@ -31,7 +31,7 @@ On Linux or macOS, use the executable in the extracted folder.
 ./shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
 ```
 
-The example writes `1iep_docked.pdbqt`. The commands below use `shoal`. Substitute `.\shoal.exe` or `./shoal` when running directly from the bundle, or add the executable's directory to your `PATH`.
+The example writes `1iep_docked.pdbqt`. On a supported NVIDIA GPU, Windows and Linux x86-64 bundles can also [run with CUDA](#experimental-cuda-backend). The commands below use `shoal`. Substitute `.\shoal.exe` or `./shoal` when running directly from the bundle, or add the executable's directory to your `PATH`.
 
 ### GPU setup and troubleshooting
 
@@ -111,9 +111,33 @@ For GCP Batch, run the pilot once on a representative VM for each GPU and VM con
 
 ## Experimental CUDA backend
 
-Install from the repository on a machine with an NVIDIA driver compatible
-with CUDA 12.9. The Python extra includes the runtime kernel compiler.
-The commands below use the source installation. The release bundles use OpenCL.
+On Windows or Linux x86-64 with an NVIDIA driver compatible with CUDA 12.9,
+run `install-cuda` once from the extracted release bundle. This downloads
+the official CUDA Python and NVRTC wheels into a `cuda-runtime/` folder next
+to the executable. Keep this folder with the executable and `_internal/`
+when moving the bundle. Setup needs internet access and write access to the
+extracted folder. The resulting executable can run offline with the NVIDIA
+driver. The bundle supplies its own Python and obtains the runtime compiler
+during setup.
+
+On Windows PowerShell:
+
+```powershell
+.\shoal.exe install-cuda
+.\shoal.exe --backend cuda --list-devices
+.\shoal.exe --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
+```
+
+On Linux:
+
+```sh
+./shoal install-cuda
+./shoal --backend cuda --list-devices
+./shoal --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
+```
+
+For a Python source installation, use the `cuda` extra. Substitute the
+executable for `python -m shoal` in the examples below when using a bundle.
 
 ```sh
 python -m pip install -e ".[cuda]"
@@ -220,7 +244,7 @@ python -m pip install --no-deps .
 python scripts/build_native.py --output-root dist --archive
 ```
 
-The executable and its libraries are under `dist/<platform>/shoal/`. The archive goes in `dist/`. The build bundles Python, Shoal, and the OpenCL source. The target GPU driver compiles the kernels at runtime. Run `--list-devices` and the one-ligand example on each target machine to verify GPU execution.
+The executable and its libraries are under `dist/<platform>/shoal/`. The archive goes in `dist/`. The build bundles Python, Shoal, and the kernel sources. Build with CPython 3.12 on Windows or Linux x86-64 to use the optional `install-cuda` command. Run `--list-devices` or `--backend cuda --list-devices` and the one-ligand example on the target machine to verify GPU execution.
 
 To run the tests, install `pytest` and run `python -m pytest -q`. GPU-dependent tests skip when no OpenCL GPU is present.
 

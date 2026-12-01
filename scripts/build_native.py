@@ -1,8 +1,9 @@
 """Bundle the CLI for the OS and architecture running this script.
 
 Install this project and PyInstaller in the build environment first. The target
-machine still needs an OpenCL implementation that exposes its GPU. The bundle
-ships the kernel source for the target GPU driver to compile.
+machine needs a compatible GPU driver. The bundle ships kernel sources for runtime
+compilation. Windows and Linux users can install the optional CUDA runtime
+with the bundled executable.
 
 Build on each target OS and architecture. On macOS, build in a conda-forge
 environment with ocl_icd_wrapper_apple to bundle the Apple OpenCL bridge.
@@ -53,13 +54,17 @@ def main():
             "--onedir", "--noconfirm", "--name", "shoal", "--paths", str(ROOT),
             "--distpath", str(target), "--workpath", str(Path(build) / "work"),
             "--specpath", build, "--add-data", f"{ROOT / 'shoal' / 'docking.cl'}:shoal",
-            "--collect-all", "pyopencl",
+            "--add-data", f"{ROOT / 'shoal' / 'cuda_vectors.cuh'}:shoal",
+            "--collect-all", "pyopencl", "--exclude-module", "cuda",
         ]
         # Windows OpenCL wheels use a sibling directory for their DLLs. Preserve
         # that layout so PyOpenCL can discover the DLLs when imported.
         for flag, files in (("--add-data", wheel_data), ("--add-binary", wheel_libraries)):
             for source, destination in files:
                 options.extend((flag, f"{source}:{destination}"))
+        if system == "linux":
+            # The optional CUDA packages load ctypes.util from the external runtime.
+            options.extend(("--hidden-import", "ctypes.util"))
         if system == "macos":
             options.extend(("--add-binary", f"{apple_bridge}:."))
         run([*options, str(entry)])
