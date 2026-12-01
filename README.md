@@ -1,17 +1,19 @@
 # Shoal
 
-Shoal docks flexible ligands into a receptor binding site on a GPU. It searches many candidate poses in parallel, refines promising poses, and reuses receptor maps across ligand batches. Selected receptor side chains can move during docking. OpenCL is the default backend. An [experimental CUDA backend](#experimental-cuda-backend) is available for NVIDIA GPUs.
+Shoal docks prepared small molecules into protein binding sites on a GPU. It supports single-ligand docking, library screening, and flexible receptor side chains. The default scoring function is Vina. Shoal uses OpenCL by default and supports [experimental CUDA docking](#experimental-cuda-backend) on NVIDIA GPUs.
 
 ## Install
 
-Download a bundle from [GitHub Releases](https://github.com/QuantumAI4Bio/Shoal/releases/latest) and extract the entire archive. The bundle includes the executable, its libraries, and the prepared examples. Open a terminal in the extracted `shoal/` directory and keep `_internal/` beside the executable.
+The latest tagged release, [v0.1.2](https://github.com/QuantumAI4Bio/Shoal/releases/tag/v0.1.2), provides precompiled OpenCL bundles. The current `main` branch also supports CUDA and batch autotuning. [Install or build from source](#build-from-source) to use those features.
 
-| Platform | Bundle | GPU requirements | Verification |
-| --- | --- | --- | --- |
-| Windows x86-64 | `shoal-windows-x86_64.zip` | Vendor GPU driver with OpenCL | Docking tested on RTX 4090 and Intel UHD 770 |
-| Linux x86-64 | `shoal-linux-x86_64.tar.gz` | glibc 2.35 or newer and a GPU OpenCL ICD | CI build and CLI checks |
-| macOS Apple Silicon | `shoal-macos-arm64.tar.gz` | Apple OpenCL GPU | CI build and CLI checks |
-| macOS Intel | `shoal-macos-x86_64.tar.gz` | Apple OpenCL GPU | CI build and CLI checks |
+| Platform | Release archive |
+| --- | --- |
+| Windows x86-64 | `shoal-windows-x86_64.zip` |
+| Linux x86-64 | `shoal-linux-x86_64.tar.gz` |
+| macOS Apple Silicon | `shoal-macos-arm64.tar.gz` |
+| macOS Intel | `shoal-macos-x86_64.tar.gz` |
+
+Extract the entire archive and open a terminal in the extracted `shoal/` directory. Keep `_internal/` beside the executable. Windows and Linux need a GPU driver with OpenCL support. Linux release bundles require glibc 2.35 or newer and a vendor OpenCL ICD. The macOS bundles use Apple's OpenCL framework.
 
 ### Run your first docking job
 
@@ -31,17 +33,17 @@ On Linux or macOS, use the executable in the extracted folder.
 ./shoal --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_docked.pdbqt
 ```
 
-The example writes `1iep_docked.pdbqt`. On a supported NVIDIA GPU, Windows and Linux x86-64 bundles can also [run with CUDA](#experimental-cuda-backend). The commands below use `shoal`. Substitute `.\shoal.exe` or `./shoal` when running directly from the bundle, or add the executable's directory to your `PATH`.
+The example redocks imatinib and writes ranked poses to `1iep_docked.pdbqt`. The commands below use `shoal`. From a bundle, use `.\shoal.exe` on Windows or `./shoal` on Linux and macOS. From a Python installation, `python -m shoal` also works.
 
 ### GPU setup and troubleshooting
 
-If `--list-devices` reports no OpenCL GPU, check the GPU driver and its OpenCL runtime. On Linux, your GPU vendor's runtime must register an OpenCL ICD. The macOS bundle uses Apple's OpenCL framework through its bundled bridge. For a Mac source installation, use the conda-forge environment described in [Build from source](#build-from-source). The non-Windows bundles still need GPU docking verification on target hardware. See the [PyOpenCL driver guide](https://documen.tician.de/pyopencl/misc.html).
+If `--list-devices` reports no OpenCL GPU, check the GPU driver and its OpenCL runtime. On Linux, the vendor runtime must register an OpenCL ICD. See the [PyOpenCL driver guide](https://documen.tician.de/pyopencl/misc.html).
 
 Use `--device 0` or a unique substring such as `--device 4090` to select a listed GPU. Shoal normally prefers a discrete GPU. On a GPU with limited memory, try the included [batch walkthrough](examples/README.md#batch-screening-and-score-csv) with `--workers 1 --batch 4` for a single OpenCL context and a smaller batch.
 
-## Dock one ligand
+## Prepare your inputs
 
-Shoal takes prepared PDBQT files. The walkthroughs work from the extracted bundle or the repository root.
+For Vina docking, provide a receptor PDBQT, a ligand PDBQT, and a search box that covers the binding site. The walkthroughs work from the extracted bundle or the repository root.
 
 - [Rigid-receptor docking with 1IEP](examples/README.md#rigid-receptor-docking-with-1iep) redocks imatinib into ABL kinase.
 - [Flexible-receptor docking with 1FPU](examples/README.md#flexible-receptor-docking-with-1fpu) docks imatinib while allowing the Thr315 side chain to move.
@@ -78,106 +80,57 @@ Open `scores.csv` in the output directory for one row per input in input order. 
 | `--num-modes` | 9 | Maximum number of poses written per ligand. |
 | `--seed` | 42 | Random seed for the pose search. |
 | `--workers` | 7 | Maximum concurrent Shoal processes on the selected GPU. |
-| `--batch` | 16 | Maximum ligands per worker’s batched GPU launch. |
+| `--batch` | 16 | Maximum number of ligands grouped into one batch per worker. |
 
 Each worker receives a **disjoint** set of ligands and creates its own GPU context. Shoal starts at most one worker per full batch. Single-ligand runs stay in one process. Set `--workers 1` to use one GPU context. If a GPU has limited memory, try fewer workers or a smaller batch cap.
 
-With multiple workers, Shoal automatically shares one read-only copy of the receptor maps on compatible NVIDIA GPUs on Windows and Linux. Windows requires the OpenCL external-memory extensions and a CUDA 12.8 or newer driver interface. Linux requires external-memory file descriptor support. On macOS and other configurations, workers use private maps. Use `--no-share-receptor-maps` to request private maps or `--share-receptor-maps` to require sharing in a multi-worker run.
+On the current `main` branch, OpenCL workers automatically share read-only receptor maps on compatible NVIDIA GPUs on Windows and Linux. Other configurations, including CUDA, give each worker its own maps. With OpenCL on `main`, use `--no-share-receptor-maps` for private maps or `--share-receptor-maps` to require sharing.
 
 The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
 
-The fastest measured screening setting on the RTX 4090 used 512 starts and 60 steps with NVIDIA warp reduction. Use this setting for a faster first pass. Increase the search budget when re-docking selected hits.
+For a lighter first pass, try 512 starts and 60 steps. Check the settings on known binders or representative ligands before screening the full library.
 
 ```sh
-shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked --num-modes 1 --workers 7 --batch 16 --starts 512 --steps 60 --auto-stage --warp-reduce
+shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir first-pass --num-modes 1 --starts 512 --steps 60
 ```
 
-Use `shoal --help` for the full option list and [RTX 4090 verification](#rtx-4090-verification) for throughput across search budgets.
+Run `shoal --help` for the full option list.
 
 ### Tune GPU batch settings (optional)
 
-Run `shoal autotune` to find the fastest tested worker count and batch size for a large screen. The pilot takes the receptor, box, and a representative ligand library or index. It uses OpenCL by default and accepts `--backend cuda`. Installation and ordinary docking use the regular defaults.
+With the current source or a bundle built from `main`, run `shoal autotune` to compare worker counts and batch sizes on a representative ligand sample. Use the same GPU, backend, receptor, and search settings you plan to use for screening.
 
 ```sh
 shoal autotune --receptor receptor.pdbqt --config box.txt --ligand-dir ligands \
   --starts 2048 --steps 60 --num-modes 1 --report tuning.json
 ```
 
-The tuner tests combinations of worker counts and batch sizes on the same sample of up to 1,024 ligands. It repeats the two fastest configurations and prints the recommended `--workers` and `--batch` values based on completed ligands per second. Timings include worker startup, so use a larger `--sample-size` if startup dominates a pilot for a long screen. Pilot poses are written to temporary directories. The optional JSON report records the backend, search settings, and trial timings alongside the recommendation. Use `shoal autotune --help` to see all calibration options.
+By default, the tuner samples up to 1,024 ligands and retests the two fastest configurations. Copy its recommended `--workers` and `--batch` values into your screening command. Use a larger `--sample-size` if worker startup dominates the timing. The optional JSON report records the settings and trial timings. Run `shoal autotune --help` for the full list of options.
 
 **Rerun the tuner whenever you change `--starts`, `--steps`, or the backend.** Use the same search, scoring, and output settings as the production screen. Run both with fixed refinement or both with `--staged` so the search stays consistent across batch sizes. Rerun for a different GPU or VM shape, or when the receptor or ligand library changes substantially.
 
-For GCP Batch, run the pilot once on a representative VM for each GPU and VM configuration. Copy the printed `--workers` and `--batch` values into the ordinary Shoal docking command in that job's configuration. All tasks and Spot replacements can reuse those flags. Assign one Shoal command to each GPU and let Shoal distribute that task's ligand shard across its own workers.
+For cloud batch jobs, tune once per GPU model and VM configuration. Assign one Shoal command per GPU and reuse the selected flags across equivalent tasks and Spot replacements.
 
 ## Experimental CUDA backend
 
-On Windows or Linux x86-64 with an NVIDIA driver compatible with CUDA 12.9,
-run `install-cuda` once from the extracted release bundle. This downloads
-the official CUDA Python and NVRTC wheels into a `cuda-runtime/` folder next
-to the executable. Keep this folder with the executable and `_internal/`
-when moving the bundle. Setup needs internet access and write access to the
-extracted folder. The resulting executable can run offline with the NVIDIA
-driver. The bundle supplies its own Python and obtains the runtime compiler
-during setup.
+CUDA is available from `main` on Windows and Linux x86-64 with an NVIDIA
+driver compatible with CUDA 12.9.
 
-On Windows PowerShell:
+- **Python installation.** Run `python -m pip install ".[cuda]"` from the repository root in an activated environment.
+- **Executable bundle.** [Build a bundle from `main`](#build-from-source) with CPython 3.12, then run `.\shoal.exe install-cuda` on Windows or `./shoal install-cuda` on Linux from the extracted bundle. This one-time setup downloads the CUDA dependencies to `cuda-runtime/`. Keep that directory and `_internal/` with the executable when moving the bundle.
 
-```powershell
-.\shoal.exe install-cuda
-.\shoal.exe --backend cuda --list-devices
-.\shoal.exe --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
-```
-
-On Linux:
+Check the GPU, then run the prepared example:
 
 ```sh
-./shoal install-cuda
-./shoal --backend cuda --list-devices
-./shoal --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
+shoal --backend cuda --list-devices
+shoal --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
 ```
 
-For a Python source installation, use the `cuda` extra. Substitute the
-executable for `python -m shoal` in the examples below when using a bundle.
-
-```sh
-python -m pip install -e ".[cuda]"
-python -m shoal --backend cuda --list-devices
-python -m shoal --backend cuda --warp-reduce --receptor examples/1iep/receptor.pdbqt --ligand examples/1iep/ligand.pdbqt --config examples/1iep/box.txt --out 1iep_cuda.pdbqt
-```
-
-For a ligand library, select the backend and search budget in the screening
-command:
-
-```sh
-python -m shoal --backend cuda --warp-reduce --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked-cuda --num-modes 1 --workers 7 --batch 16 --starts 512 --steps 60
-```
-
-To [tune the CUDA worker count and batch size](#tune-gpu-batch-settings-optional)
-for that screen, use the same backend and search settings in the pilot:
-
-```sh
-python -m shoal autotune --backend cuda --warp-reduce --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --starts 512 --steps 60 --num-modes 1 --report tuning-cuda.json
-```
-
-Copy the recommended `--workers` and `--batch` values to the CUDA docking command.
-
-Use `--backend opencl` to select OpenCL explicitly. CUDA compiles and caches
-its kernels on first use and gives each worker private receptor maps.
-Both backends use the same search settings and scoring options. Repeated runs
-with the same backend and seed reproduced the tested output files byte for
-byte, and the two backends can find different final poses.
-
-On a Windows RTX 4090, CUDA processed **463 ligands/s** versus **316 ligands/s**
-for OpenCL in a 10,000-ligand ZINC screen against 2BM2. Both runs used
-512 starts, 60 steps, seven workers, a batch cap of 16, and private receptor
-maps. Rates are medians of three runs including startup and pose output.
-The [benchmark script](scripts/benchmark_cuda.py) runs paired trials on your
-prepared ligands and records timing, GPU utilization, memory, and score
-differences. Choose a new output directory for each benchmark.
-
-```sh
-python scripts/benchmark_cuda.py --ligands ligands --receptor receptor.pdbqt --config box.txt --count 10000 --device 4090 --output cuda-comparison
-```
+For library screening, add `--backend cuda --warp-reduce` to the
+screening command. Pass the same flags to [the autotuner](#tune-gpu-batch-settings-optional)
+to select worker and batch settings for CUDA. CUDA compiles and caches
+its kernels on first use. Backend selection can change the poses and scores
+found at the same seed.
 
 ## Choose a scoring function
 
@@ -248,22 +201,29 @@ The executable and its libraries are under `dist/<platform>/shoal/`. The archive
 
 To run the tests, install `pytest` and run `python -m pytest -q`. GPU-dependent tests skip when no OpenCL GPU is present.
 
-The [developer guide](https://github.com/QuantumAI4Bio/Shoal/blob/main/docs/development.md) explains the source layout, worker scheduling, kernel structure, and Python API.
+The [developer guide](docs/development.md) covers the source layout, GPU kernels, and Python API.
 
-## RTX 4090 verification
+## Reproduce the paper's backend benchmark
 
-Each RTX 4090 run screened the same 10,000 prepared ZINC ligands against 2BM2 with Vina scoring and wrote one pose file per ligand. Time covers launch through the last output, following a kernel-cache warm-up. GPU utilization is the mean of one-second NVIDIA samples during the steady portion of the run. Peak memory is sampled total device usage including driver and other device allocations. Throughput depends on the search budget, ligands, receptor, GPU, and system.
+The paired OpenCL and CUDA screen used one RTX 4090, 10,000 prepared
+ZINC ligands, and the 2BM2 receptor. Both backends used Vina scoring,
+512 starts, 60 steps, seven workers, a batch cap of 16, and warp reduction.
+Each worker used private receptor maps. The script runs three paired trials
+by default and includes pose output in the timing.
 
-| Search settings | Wall time | Ligands/s | GPU utilization | Peak VRAM |
-| --- | ---: | ---: | ---: | ---: |
-| **Default, 2,048 starts / 60 steps** | 62.88 s | **159** | 94% | 2,755 MiB |
-| **Fastest measured, 512 starts / 60 steps with NVIDIA warp reduction** | 34.37 s | **291** | 92% | 2,659 MiB |
-| NVIDIA, 1,024 starts / 60 steps | 42.76 s | 234 | 95% | 2,687 MiB |
-| NVIDIA, 1,024 starts / 120 steps | 59.67 s | 168 | 96% | 2,681 MiB |
-| NVIDIA, 2,048 starts / 60 steps | 61.22 s | 163 | 96% | 2,749 MiB |
-| v0.1.0 default, 2,048 starts / 120 steps | 86.76 s | 115 | 97% | 2,759 MiB |
+With the [CUDA Python installation](#experimental-cuda-backend) and
+`nvidia-smi` available, run the [benchmark script](scripts/benchmark_cuda.py)
+from the repository root. Supply your prepared ligand directory, receptor
+PDBQT, and box. Use the paper's inputs for a like-for-like reproduction,
+and run a short untimed screen on each backend first to warm its kernel cache.
 
-All runs used seven workers, 16 ligands per batch, one output mode, and NVIDIA driver 610.88 on Windows. The default settings use fixed refinement and portable reduction. The NVIDIA runs enabled warp reduction and automatic staging, which selected fixed refinement at these budgets. The first two rows are the v0.1.1 verification runs. The other rows are from v0.1.0, which also reached 315 ligands/s in an earlier 512/60 run.
+```sh
+python scripts/benchmark_cuda.py --ligands ligands --receptor receptor.pdbqt --config box.txt --count 10000 --device 4090 --output cuda-comparison
+```
+
+The script takes the first `--count` ligand files in sorted filename order.
+Choose an output directory that does not exist. Open `results.json` there
+for the timings, GPU utilization, peak memory, and paired score differences.
 
 ## License
 
