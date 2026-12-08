@@ -2,6 +2,12 @@
 
 Shoal docks prepared small molecules into protein binding sites on a GPU. It supports single-ligand docking, library screening, and flexible receptor side chains. The default scoring function is Vina. Shoal uses OpenCL by default and supports [experimental CUDA docking](#experimental-cuda-backend) on NVIDIA GPUs.
 
+[Read the preprint](https://arxiv.org/abs/2612.07960) · [How to cite Shoal](#citation)
+
+[![Animation of the Shoal docking workflow, from receptor interaction grids to ranked ligand poses](docs/media/shoal.gif)](docs/media/shoal.mp4)
+
+[Watch the full-resolution MP4](docs/media/shoal.mp4)
+
 ## Install
 
 The latest tagged release, [v0.1.2](https://github.com/QuantumAI4Bio/Shoal/releases/tag/v0.1.2), provides precompiled OpenCL bundles. The current `main` branch also supports CUDA and batch autotuning. [Install or build from source](#build-from-source) to use those features.
@@ -224,6 +230,22 @@ python scripts/benchmark_cuda.py --ligands ligands --receptor receptor.pdbqt --c
 The script takes the first `--count` ligand files in sorted filename order.
 Choose an output directory that does not exist. Open `results.json` there
 for the timings, GPU utilization, peak memory, and paired score differences.
+
+## Citation
+
+If you use Shoal in your research, please cite the [arXiv preprint](https://arxiv.org/abs/2612.07960).
+
+```bibtex
+@misc{nigam2026shoal,
+  title        = {{Shoal}: Hundreds of docked ligands per second on a single {GPU}},
+  author       = {Nigam, AkshatKumar and Setiadi, Jeffry and Gorgulla, Christoph},
+  year         = {2026},
+  eprint       = {2612.07960},
+  archivePrefix = {arXiv},
+  primaryClass = {q-bio.BM},
+  url          = {https://arxiv.org/abs/2612.07960}
+}
+```
 
 ## License
 

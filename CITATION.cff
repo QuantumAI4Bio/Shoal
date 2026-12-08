@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use Shoal in your research, please cite the arXiv preprint."
+title: Shoal
+type: software
+authors:
+  - family-names: Nigam
+    given-names: AkshatKumar
+  - family-names: Setiadi
+    given-names: Jeffry
+  - family-names: Gorgulla
+    given-names: Christoph
+repository-code: https://github.com/QuantumAI4Bio/Shoal
+preferred-citation:
+  type: article
+  title: "Shoal: Hundreds of docked ligands per second on a single GPU"
+  authors:
+    - family-names: Nigam
+      given-names: AkshatKumar
+    - family-names: Setiadi
+      given-names: Jeffry
+    - family-names: Gorgulla
+      given-names: Christoph
+  journal: arXiv
+  year: 2026
+  doi: "10.48550/arXiv.2612.07960"
+  url: https://arxiv.org/abs/2612.07960
