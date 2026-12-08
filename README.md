@@ -4,9 +4,9 @@ Shoal docks prepared small molecules into protein binding sites on a GPU. It sup
 
 [Read the preprint](https://arxiv.org/abs/2612.07960) · [How to cite Shoal](#citation)
 
-[![Animation of the Shoal docking workflow, from receptor interaction grids to ranked ligand poses](docs/media/shoal.gif)](docs/media/shoal.mp4)
+![Animation of the Shoal docking workflow, from receptor interaction grids to ranked ligand poses](docs/media/shoal.gif)
 
-[Watch the full-resolution MP4](docs/media/shoal.mp4)
+[Download the original MP4](docs/media/shoal.mp4?raw=true)
 
 ## Install
 
