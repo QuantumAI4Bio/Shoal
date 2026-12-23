@@ -73,6 +73,24 @@ Library runs default to `./docked/` and write one `<ligand>_out.pdbqt` file per 
 
 Open `scores.csv` in the output directory for one row per input in input order. Use `--summary PATH` for a different CSV location or to request one for a single-ligand run. The CSV records the ligand path, the score of its top-ranked pose, the planned pose path, a status, any error, and CNNscore when available. Failed rows have blank scores, and the CLI exits nonzero if any ligand fails. Successful pose files are still available. To rank Vina results, filter for `status=ok` and sort `best_score` from lowest to highest.
 
+### Maximum-throughput screening on NVIDIA GPUs
+
+For high-throughput library screening, select [CUDA](#experimental-cuda-backend)
+with `--backend cuda`, use `--starts 512 --steps 60`, and run **multiple
+workers on the same GPU**. Start with four workers and a batch cap of 16
+ligands per worker:
+
+```sh
+shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir docked-cuda --num-modes 1 --backend cuda --warp-reduce --starts 512 --steps 60 --workers 4 --batch 16
+```
+
+This configuration processed a median of 467 ligands per second on one
+RTX 4090 in a 10,000-ligand screen against 2BM2. Use the
+[autotuner](#tune-gpu-batch-settings-optional) with the same backend and
+search settings to choose worker and batch values for your GPU and
+library. The 512-start setting uses a smaller search budget than the
+default 2,048 starts. Check it on representative ligands before a full screen.
+
 ### Default settings and GPU workers
 
 | Option | Default | What it controls |
@@ -94,17 +112,11 @@ On the current `main` branch, OpenCL workers automatically share read-only recep
 
 The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
 
-For a lighter first pass, try 512 starts and 60 steps. Check the settings on known binders or representative ligands before screening the full library.
-
-```sh
-shoal --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir first-pass --num-modes 1 --starts 512 --steps 60
-```
-
 Run `shoal --help` for the full option list.
 
 ### Tune GPU batch settings (optional)
 
-With the current source or a bundle built from `main`, run `shoal autotune` to compare worker counts and batch sizes on a representative ligand sample. Use the same GPU, backend, receptor, and search settings you plan to use for screening.
+With the current source or a v0.1.3 or newer bundle, run `shoal autotune` to compare worker counts and batch sizes on a representative ligand sample. Use the same GPU, backend, receptor, and search settings you plan to use for screening.
 
 ```sh
 shoal autotune --receptor receptor.pdbqt --config box.txt --ligand-dir ligands \
@@ -119,7 +131,7 @@ For cloud batch jobs, tune once per GPU model and VM configuration. Assign one S
 
 ## Experimental CUDA backend
 
-CUDA is available from `main` on Windows and Linux x86-64 with an NVIDIA
+CUDA is available in v0.1.3 and newer on Windows and Linux x86-64 with an NVIDIA
 driver compatible with CUDA 12.9.
 
 - **Python installation.** Run `python -m pip install ".[cuda]"` from the repository root in an activated environment.
