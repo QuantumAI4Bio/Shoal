@@ -120,7 +120,7 @@ With the current source or a v0.1.3 or newer bundle, run `shoal autotune` to com
 
 ```sh
 shoal autotune --receptor receptor.pdbqt --config box.txt --ligand-dir ligands \
-  --starts 2048 --steps 60 --num-modes 1 --report tuning.json
+  --backend cuda --warp-reduce --starts 512 --steps 60 --num-modes 1 --report tuning.json
 ```
 
 By default, the tuner samples up to 1,024 ligands and retests the two fastest configurations. Copy its recommended `--workers` and `--batch` values into your screening command. Use a larger `--sample-size` if worker startup dominates the timing. The optional JSON report records the settings and trial timings. Run `shoal autotune --help` for the full list of options.
