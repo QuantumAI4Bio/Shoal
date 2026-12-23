@@ -10,7 +10,7 @@ Shoal docks prepared small molecules into protein binding sites on a GPU. It sup
 
 ## Install
 
-The latest tagged release, [v0.1.2](https://github.com/QuantumAI4Bio/Shoal/releases/tag/v0.1.2), provides precompiled OpenCL bundles. The current `main` branch also supports CUDA and batch autotuning. [Install or build from source](#build-from-source) to use those features.
+Download a precompiled bundle from the [latest release](https://github.com/QuantumAI4Bio/Shoal/releases/latest). Version 0.1.3 fixes flexible-pose coordinate export when the ligand and flexible receptor residues have more than 32 torsions combined. It also includes batch autotuning and optional CUDA support on Windows and Linux x86-64.
 
 | Platform | Release archive |
 | --- | --- |
@@ -19,7 +19,7 @@ The latest tagged release, [v0.1.2](https://github.com/QuantumAI4Bio/Shoal/relea
 | macOS Apple Silicon | `shoal-macos-arm64.tar.gz` |
 | macOS Intel | `shoal-macos-x86_64.tar.gz` |
 
-Extract the entire archive and open a terminal in the extracted `shoal/` directory. Keep `_internal/` beside the executable. Windows and Linux need a GPU driver with OpenCL support. Linux release bundles require glibc 2.35 or newer and a vendor OpenCL ICD. The macOS bundles use Apple's OpenCL framework.
+Extract the entire archive and open a terminal in the extracted `shoal/` directory. Keep `_internal/` beside the executable. OpenCL docking on Windows and Linux needs a GPU driver with OpenCL support. The Linux bundles require glibc 2.35 or newer. OpenCL docking on Linux also needs a vendor OpenCL ICD. The macOS bundles use Apple's OpenCL framework.
 
 ### Run your first docking job
 
@@ -123,7 +123,7 @@ CUDA is available from `main` on Windows and Linux x86-64 with an NVIDIA
 driver compatible with CUDA 12.9.
 
 - **Python installation.** Run `python -m pip install ".[cuda]"` from the repository root in an activated environment.
-- **Executable bundle.** [Build a bundle from `main`](#build-from-source) with CPython 3.12, then run `.\shoal.exe install-cuda` on Windows or `./shoal install-cuda` on Linux from the extracted bundle. This one-time setup downloads the CUDA dependencies to `cuda-runtime/`. Keep that directory and `_internal/` with the executable when moving the bundle.
+- **Executable bundle.** Use a [v0.1.3 or newer release bundle](https://github.com/QuantumAI4Bio/Shoal/releases/latest) or [build one from source](#build-from-source) with CPython 3.12. Then run `.\shoal.exe install-cuda` on Windows or `./shoal install-cuda` on Linux from the extracted bundle. This one-time setup downloads the CUDA dependencies to `cuda-runtime/`. Keep that directory and `_internal/` with the executable when moving the bundle.
 
 Check the GPU, then run the prepared example:
 
