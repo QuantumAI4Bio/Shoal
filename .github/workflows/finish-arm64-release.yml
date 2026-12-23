@@ -39,13 +39,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  publish:
-    needs: apple-silicon
+  publish-base:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -54,11 +53,7 @@ jobs:
           pattern: shoal-*
           path: release
           merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: shoal-macos-arm64
-          path: release
-      - name: Verify all four bundles and publish
+      - name: Publish the completed native archives
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -66,8 +61,40 @@ jobs:
           test -s shoal-windows-x86_64.zip
           test -s shoal-linux-x86_64.tar.gz
           test -s shoal-macos-x86_64.tar.gz
+          if ! gh release view v0.1.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            sha256sum shoal-* > SHA256SUMS.txt
+            gh release create v0.1.3 shoal-* SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title 'Shoal v0.1.3' \
+              --notes 'Fixes flexible receptor coordinate export above 32 combined ligand and receptor torsions. Windows and Linux x86-64 include the CUDA backend. Run shoal install-cuda once on an NVIDIA system, then select --backend cuda. All bundles support OpenCL on compatible devices. The Apple Silicon archive is building and will be added here.'
+          fi
+          status=$(gh run view 51244881940 --repo "$GITHUB_REPOSITORY" --json status --jq '.status')
+          if [ "$status" != completed ]; then
+            gh run cancel 51244881940 --repo "$GITHUB_REPOSITORY" || true
+          fi
+
+  publish-apple-silicon:
+    needs: [apple-silicon, publish-base]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: shoal-macos-arm64
+          path: release
+      - name: Add the Apple Silicon archive and verify all checksums
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           test -s shoal-macos-arm64.tar.gz
+          gh release download v0.1.3 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'shoal-windows-x86_64.zip' --pattern 'shoal-linux-x86_64.tar.gz' \
+            --pattern 'shoal-macos-x86_64.tar.gz'
           sha256sum shoal-* > SHA256SUMS.txt
-          gh release create v0.1.3 shoal-* SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title 'Shoal v0.1.3' \
-            --notes 'Fixes flexible receptor coordinate export above 32 combined ligand and receptor torsions. Binaries for Windows and Linux x86-64 include the CUDA backend. Run shoal install-cuda once on an NVIDIA system, then select --backend cuda. All bundles support OpenCL on compatible devices. SHA256SUMS.txt lists the archive checksums.'
+          gh release upload v0.1.3 shoal-macos-arm64.tar.gz SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit v0.1.3 --repo "$GITHUB_REPOSITORY" \
+            --notes 'Fixes flexible receptor coordinate export above 32 combined ligand and receptor torsions. Windows and Linux x86-64 include the CUDA backend. Run shoal install-cuda once on an NVIDIA system, then select --backend cuda. All bundles support OpenCL on compatible devices. SHA256SUMS.txt lists the four archive checksums.'
