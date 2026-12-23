@@ -37,6 +37,18 @@ def _system(directory):
     return rigid, flex, ligand
 
 
+def _write_rotors(path, origins):
+    """Write independent serine rotors with distal oxygens off their axes."""
+    with path.open("w") as stream:
+        for residue, (x, y) in enumerate(origins, 1):
+            stream.write(f"BEGIN_RES SER A {residue}\nROOT\n")
+            stream.write(_record(1, "CA", "SER", residue, (x, y, 0), "C"))
+            stream.write("ENDROOT\nBRANCH 1 2\n")
+            stream.write(_record(2, "CB", "SER", residue, (x + 1.5, y, 0), "C"))
+            stream.write(_record(3, "OG", "SER", residue, (x + 1.5, y + 1.4, 0), "OA"))
+            stream.write(f"ENDBRANCH 1 2\nEND_RES SER A {residue}\n")
+
+
 class FlexibleInputTests(unittest.TestCase):
     """Test flexible-receptor input validation and GNINA receptor assembly."""
 
@@ -176,3 +188,75 @@ class FlexibleDockingTests(unittest.TestCase):
             for item in batched:
                 np.testing.assert_array_equal(item.scores, single.scores)
                 np.testing.assert_array_equal(session._coordinates(item), coords)
+
+
+class FlexibleExportTests(unittest.TestCase):
+    """Check that exported coordinates represent the best-scoring torsions."""
+
+    def _check_export(self, backend):
+        """Check both refinement paths around the workgroup-width boundary."""
+        try:
+            available = devices(backend)
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        if not available:
+            self.skipTest(f"No {backend} GPU")
+
+        for torsions in (32, 33, 65):
+            with self.subTest(torsions=torsions), TemporaryDirectory() as folder:
+                root = Path(folder)
+                _, flex, ligand = _system(root)
+                # Keep every side chain and the ligand outside the AD4 pair cutoff.
+                ligand.write_text("ROOT\n" + _record(1, "C", "UNL", 1, (-22, 0, 0), "C") +
+                                  "ENDROOT\nTORSDOF 0\n")
+                _write_rotors(flex, ((24 * (i % 9), 24 * (i // 9)) for i in range(torsions)))
+
+                # An |z| map moves the distal oxygen toward z=0. The larger
+                # nonzero step overshoots the minimum and must export the first state.
+                upper_x, upper_y = 24 * 8 + 4, 24 * ((torsions - 1) // 9) + 4
+                nx = upper_x + 24
+                ny = upper_y + 2
+                header = ("GRID_PARAMETER_FILE receptor.gpf\nGRID_DATA_FILE receptor.maps.fld\n"
+                          "MACROMOLECULE receptor.pdbqt\nSPACING 1.0\n"
+                          f"NELEMENTS {nx} {ny} 4\n"
+                          f"CENTER {(upper_x - 24) / 2} {(upper_y - 2) / 2} 0\n")
+                for kind in ("C", "OA", "e", "d"):
+                    values = (f"{abs(z) if kind == 'OA' else 0}\n" * ((nx + 1) * (ny + 1))
+                              for z in range(-2, 3))
+                    (root / f"receptor.{kind}.map").write_text(header + "".join(values))
+                session = DockingSession(scoring="ad4", maps=root / "receptor", flex=flex,
+                                         backend=backend, device=0)
+                job = session.prepare_ligand(ligand)
+                self.assertEqual(len(job.axes), torsions)
+                session.prepare_maps(session._types_for_maps(job))
+                state = np.zeros((1, 7 + torsions), dtype=np.float32)
+                state[0, :3] = job.pivot
+                state[0, 6] = 1
+                state[0, 7:] = 0.05
+                buffers = session._ligand_buffers(job)
+                small = session._relax(state, job, buffers, 1, 0.05, exact=True, coordinates=False)
+                self.assertTrue(np.all(small.states[:, 7:] < state[:, 7:]))
+                single = session._relax(state, job, buffers, 1, 1.0, exact=True)
+                self.assertGreater(single.scores[0, 1], small.scores[0, 1])
+                jobs = [job, job]
+                batch = session._relax_many([state, state], jobs, session._batch_buffers(jobs),
+                                            1, 1.0, exact=True)
+                for result in (single, *batch):
+                    np.testing.assert_array_equal(result.states, state)
+                    np.testing.assert_array_equal(result.scores, single.scores)
+                    angles = result.states[0, 7:]
+                    expected = job.receptor.coords.copy()
+                    pivots, oxygens = expected[::3], expected[2::3]
+                    radii = oxygens[:, 1] - pivots[:, 1]
+                    oxygens[:, 1] = pivots[:, 1] + radii * np.cos(angles)
+                    oxygens[:, 2] = radii * np.sin(angles)
+                    np.testing.assert_allclose(session._coordinates(result)[0, 1:, :3],
+                                               expected, atol=2e-5, rtol=0)
+
+    def test_opencl_exports_best_state(self):
+        """Check single and batched pose export on OpenCL."""
+        self._check_export("opencl")
+
+    def test_cuda_exports_best_state(self):
+        """Check single and batched pose export on CUDA."""
+        self._check_export("cuda")

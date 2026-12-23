@@ -917,10 +917,10 @@ kernel void relax(
     if (lane == 0) scores[pose] = best_value;
     if (output_coords == 0) return;
     barrier(CLK_LOCAL_MEM_FENCE);
-    if (lane < torsions) {
+    for (int j = lane; j < torsions; j += WIDTH) {
         float cosine;
-        float sine = sincos(best[7 + lane], &cosine);
-        trig[lane] = (float2)(cosine, sine);
+        float sine = sincos(best[7 + j], &cosine);
+        trig[j] = (float2)(cosine, sine);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     for (int i = lane; i < atoms; i += WIDTH) {
