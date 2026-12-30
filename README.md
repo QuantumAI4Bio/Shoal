@@ -275,11 +275,13 @@ On completion, open `screen-1iep/scores.csv` and follow each `pose_path` to the 
 | `--throughput` | Automatic if eligible | Require checkpointed throughput with an explicit stream count for docking. |
 | `--resume` | Off | Continue an automatic or explicit throughput checkpoint. |
 
+**Search effort for Vina users.** In AutoDock Vina, [`--exhaustiveness`](https://autodock-vina.readthedocs.io/en/latest/faq.html) controls search effort by setting the number of independent searches per ligand. Shoal lets you adjust search breadth and depth separately. Increase `--starts` to explore more initial poses or `--steps` to allow more refinement per pose in each round. Shoal uses promising poses to seed later rounds, so there’s no direct numerical conversion to Vina’s `--exhaustiveness`.
+
 In conventional runs, each worker receives a **disjoint** set of ligands and creates its own GPU context. Shoal starts at most one worker per full batch. Single-ligand runs stay in one process. Set `--workers 1` to use one GPU context. If a GPU has limited memory, try fewer workers or a smaller batch cap.
 
 OpenCL workers automatically share read-only receptor maps on compatible NVIDIA GPUs on Windows and Linux. Independent CUDA processes each have their own maps. All streams within one process share its maps. With OpenCL, use `--no-share-receptor-maps` for private maps or `--share-receptor-maps` to require sharing.
 
-The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found. Starts and steps control different parts of search and have no numerical equivalence to Vina’s exhaustiveness.
+The default uses fixed refinement. `--staged` gives every candidate a short initial pass and continues selected candidates. `--auto-stage` chooses between fixed and staged refinement from the search budget and the effective first GPU batch in each worker. `--warp-reduce` enables NVIDIA-specific energy reduction. These search options can change the poses found.
 
 Run `shoal --help` for the full option list.
 
