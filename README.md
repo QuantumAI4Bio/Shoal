@@ -142,9 +142,9 @@ Start with **one CUDA process per GPU** and tune how many batches it runs at onc
 
 ### Tune with an agent
 
-Give your agent the [Shoal throughput skill](.agents/skills/shoal-throughput/SKILL.md) and your prepared input paths. In Codex, open the repository and invoke `$shoal-throughput`. If you use a precompiled bundle, share the link to the skill with your agent and tell it where to find the executable.
+The [Shoal throughput skill](.agents/skills/shoal-throughput/SKILL.md) is a standalone Markdown file. Give it to Claude or any other agent that can read files and run local commands. If you use a precompiled bundle, attach the file or share its link and tell the agent where to find the Shoal executable.
 
-> Use `$shoal-throughput` to tune GPU 0 with `receptor.pdbqt`, `box.txt` and my `ligands/` directory. Keep 512 starts, 60 steps and one pose per ligand. Verify the fastest settings and give me the full command. Stop before production.
+> Read `.agents/skills/shoal-throughput/SKILL.md` or the attached skill file. Tune GPU 0 using `receptor.pdbqt`, `box.txt` and my `ligands/` directory. Use CUDA high-throughput mode with 512 starts, 60 steps and one pose per ligand. Test 1–20 streams, verify the fastest settings and give me the full command. Stop before production.
 
 The skill uses `--throughput` and the automatic directory index. It sweeps **1–20 CUDA streams** in one process at batch caps of **16, 32 and 64**. Supply at least 1,280 distinct ligands to cover all 60 combinations. The agent checks the timing report and verifies scores and pose files before recommending a command. To tune manually, follow the steps below.
 

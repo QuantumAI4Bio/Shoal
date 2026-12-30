@@ -1,4 +1,0 @@
-interface:
-  display_name: "Shoal GPU Throughput"
-  short_description: "Tune Shoal CUDA streams and batch size on your GPU"
-  default_prompt: "Use $shoal-throughput to benchmark my GPU at 512 starts and 60 steps and give me a verified screening command."
