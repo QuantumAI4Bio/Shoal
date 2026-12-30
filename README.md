@@ -277,6 +277,15 @@ On completion, open `screen-1iep/scores.csv` and follow each `pose_path` to the 
 
 **Search effort for Vina users.** In AutoDock Vina, [`--exhaustiveness`](https://autodock-vina.readthedocs.io/en/latest/faq.html) controls search effort by setting the number of independent searches per ligand. Shoal lets you adjust search breadth and depth separately. Increase `--starts` to explore more initial poses or `--steps` to allow more refinement per pose in each round. Shoal uses promising poses to seed later rounds, so there’s no direct numerical conversion to Vina’s `--exhaustiveness`.
 
+**Switching from QuickVina 2.1?** To aim for similar top-ranked pose recovery, start with the settings below.
+
+| Your usual QuickVina 2.1 setting | Suggested Shoal options |
+| --- | --- |
+| `--exhaustiveness 1` | `--starts 128 --steps 60` |
+| `--exhaustiveness 10` | `--starts 2048 --steps 120` |
+
+For 128 starts, omit `--throughput` and `--streams` so Shoal uses standard search. These suggestions are based on the fraction of top-ranked poses within 2 Å of the crystal pose on CASF-2016 and the Astex Diverse Set. Check recovery on representative complexes for your target before a large screen.
+
 In conventional runs, each worker receives a **disjoint** set of ligands and creates its own GPU context. Shoal starts at most one worker per full batch. Single-ligand runs stay in one process. Set `--workers 1` to use one GPU context. If a GPU has limited memory, try fewer workers or a smaller batch cap.
 
 OpenCL workers automatically share read-only receptor maps on compatible NVIDIA GPUs on Windows and Linux. Independent CUDA processes each have their own maps. All streams within one process share its maps. With OpenCL, use `--no-share-receptor-maps` for private maps or `--share-receptor-maps` to require sharing.
