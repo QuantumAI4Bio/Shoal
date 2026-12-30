@@ -6,6 +6,8 @@ Shoal docks prepared small molecules into protein binding sites on a GPU. It sup
 
 ## Quick start for CUDA screening
 
+**Working with a coding agent?** Point it to the [Shoal throughput skill](.agents/skills/shoal-throughput/SKILL.md) to tune a 512-start, 60-step CUDA screen on your GPU. [Copy an example prompt](#tune-with-an-agent).
+
 [Install the bundle or set up the source version](#1-set-up-cuda) on Windows or Linux x86-64. For a precompiled bundle, replace `shoal` with `.\shoal.exe` in Windows PowerShell or `./shoal` on Linux. From source, use `shoal` or `python -m shoal`. New to docking? [Try one bundled ligand first](#run-your-first-docking-job).
 
 **Fast CUDA screening.** The library examples use the high-throughput search for one pose per ligand. You do not need a speed flag for an eligible command. The single-ligand, OpenCL, flexible-receptor and multi-pose examples use standard search.
@@ -137,6 +139,14 @@ For your library, replace `--ligand examples/1iep/ligand.pdbqt examples/p69.pdbq
 For the highest screening throughput on NVIDIA, use CUDA with one output pose and tune the schedule on your own library. The steps below use the high-throughput search. [Standard mode](#save-the-top-poses) is available when you need multiple poses or want to reproduce the original search.
 
 Start with **one CUDA process per GPU** and tune how many batches it runs at once. Each CUDA stream is a queue that processes batches of ligands. While one stream is moving data, another can run computations. Streams share one copy of the receptor grids. The best stream count depends on the GPU, the molecules and how quickly the host can read and write files. If you already have CUDA and a ligand directory, jump to [the tuner](#4-find-the-best-stream-count-and-batch-size).
+
+### Tune with an agent
+
+Give your agent the [Shoal throughput skill](.agents/skills/shoal-throughput/SKILL.md) and your prepared input paths. In Codex, open the repository and invoke `$shoal-throughput`. If you use a precompiled bundle, share the link to the skill with your agent and tell it where to find the executable.
+
+> Use `$shoal-throughput` to tune GPU 0 with `receptor.pdbqt`, `box.txt` and my `ligands/` directory. Keep 512 starts, 60 steps and one pose per ligand. Verify the fastest settings and give me the full command. Stop before production.
+
+The skill uses `--throughput` and the automatic directory index. It sweeps **1–20 CUDA streams** in one process at batch caps of **16, 32 and 64**. Supply at least 1,280 distinct ligands to cover all 60 combinations. The agent checks the timing report and verifies scores and pose files before recommending a command. To tune manually, follow the steps below.
 
 ### 1. Set up CUDA
 
