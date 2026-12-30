@@ -25,7 +25,7 @@ from .structure import Ligand
 # Both search policies fit their reseeded poses in the initial population allocation.
 _STREAM_BUDGETS = ((256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120))
 # Throughput uses fixed-length refinement and a smaller, tournament-selected population.
-_THROUGHPUT_BUDGETS = ((256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120), (8192, 120))
+_THROUGHPUT_BUDGETS = ((128, 60), (256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120), (8192, 120))
 _AUTO_THROUGHPUT_BUDGETS = _THROUGHPUT_BUDGETS
 _THROUGHPUT_SCALES = ((2.0, 0.75), (1.4, 0.5), (1.0, 0.4))
 _MAX_POSES = 32768  # Total across jobs in a single relaxation launch.

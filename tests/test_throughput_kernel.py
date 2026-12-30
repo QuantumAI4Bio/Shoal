@@ -14,7 +14,7 @@ from shoal.engine import Search, _mutate, _random_states
 def test_supported_automatic_search_budgets():
     """Keep the documented automatic budgets in sync with the release validation."""
     assert set(pipeline._AUTO_THROUGHPUT_BUDGETS) == {
-        (256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120), (8192, 120)
+        (128, 60), (256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120), (8192, 120)
     }
 
 
@@ -60,7 +60,7 @@ def test_throughput_refinement(monkeypatch, options):
 
 @pytest.mark.parametrize("torsions", [0, 8, 32])
 @pytest.mark.parametrize("throughput", [False, True])
-@pytest.mark.parametrize("starts", [512, 1024])
+@pytest.mark.parametrize("starts", [128, 512, 1024])
 def test_stream_draws(torsions, throughput, starts):
     """Check parent rank, perturbations, fresh states and RNG position after every round."""
     center, size = np.zeros(3), np.full(3, 20.0)
@@ -135,7 +135,7 @@ def test_child_launch_sizes(throughput, mutations):
 
 @pytest.mark.parametrize("starts,steps", pipeline._THROUGHPUT_BUDGETS)
 def test_scaled_population(monkeypatch, starts, steps):
-    """A larger grid search must use the requested step count and scale later populations."""
+    """Each supported search must fit the reseeded poses into its initial allocation."""
     monkeypatch.setattr(pipeline, "supported_platform", lambda: True)
     session = _session()
     search = Search(starts=starts, steps=steps)

@@ -4,7 +4,7 @@ An eligible [CUDA library screen](../README.md#quick-start-for-cuda-screening) s
 
 ## Set up Shoal
 
-For 1,024 starts and 60 steps, use the [v1.2.0 release](https://github.com/QuantumAI4Bio/Shoal/releases/tag/v1.2.0) or later. Finish screens started with an earlier version using that same version.
+For 128 starts and 60 steps, use [v1.3.0](https://github.com/QuantumAI4Bio/Shoal/releases/tag/v1.3.0) or later. Throughput at 1,024 starts and 60 steps requires v1.2.0 or later. Finish existing screens with the version you used to start them.
 Use Windows or Linux x86-64 with an NVIDIA driver compatible with CUDA 12.9.
 The examples use GPU 0. Check your device number before you start.
 
@@ -21,7 +21,7 @@ native helper. You can skip the source build.
 
 ### Build from source
 
-Use this checkout or extract the v1.2.0 source archive. In the directory containing `pyproject.toml`,
+Use this checkout or extract the v1.3.0 source archive. In the directory containing `pyproject.toml`,
 activate a Python 3.10+ virtual environment. Use MSVC x64 and the Windows SDK
 on Windows, or g++ 11 or newer and the [OpenCL loader](linux-streams.md#build-and-check-the-cpu-host)
 on Linux. The helper builds without `nvcc`.
@@ -85,7 +85,7 @@ Leave `SHOAL_CUDA_POSES_PER_BLOCK` unset. Use `--ligand-dir` alone without `--li
 
 **Choose a layout.** With an explicit positive `--streams` count, supply `--warp-reduce`. The defaults become one worker and a cap of 64. Shoal still checks automatic eligibility. Use `--streams 0` for conventional workers. Ineligible requests follow standard validation, so an incompatible stream request can fail. New throughput runs stop if the output directory already exists, even if it is empty. Choose a fresh path, or resume an existing checkpoint with the same options.
 
-**Require throughput.** The demo uses `--throughput` to require this search at 256/60, 512/60, 1024/60, 2048/60, 2048/120 or 8192/120 (starts/steps). Provide `--warp-reduce` and a positive `--streams` count. Incompatible options fail before screening. Keep standard runs in separate directories. Even `--standard --overwrite` cannot take over a throughput checkpoint.
+**Require throughput.** The demo uses `--throughput` to require this search at 128/60, 256/60, 512/60, 1024/60, 2048/60, 2048/120 or 8192/120 (starts/steps). Provide `--warp-reduce` and a positive `--streams` count. Incompatible options fail before screening. Keep standard runs in separate directories. Even `--standard --overwrite` cannot take over a throughput checkpoint.
 
 Shoal supports up to 128 atoms and 32 torsions per ligand. Each formatted
 output pose must fit the checkpoint limit of 140,000 bytes. Long PDBQT

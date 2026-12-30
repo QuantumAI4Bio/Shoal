@@ -1,6 +1,6 @@
 # Linux x86-64 CUDA streaming
 
-Using the precompiled v1.2.0 Linux bundle? Run `./shoal install-cuda` once
+Using the precompiled v1.3.0 Linux bundle? Run `./shoal install-cuda` once
 from the extracted folder, then follow the [CUDA guide](throughput.md#precompiled-bundle).
 The build and test steps below are for source installations.
 

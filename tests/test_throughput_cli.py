@@ -89,7 +89,8 @@ def test_defaults_and_standard_stream_output(screen, starts):
 @pytest.mark.parametrize("bad", [
     ["--streams", "0"], ["--workers", "2"], ["--backend", "opencl"], ["--staged"],
     ["--auto-stage"], ["--no-shapes"], ["--no-sort-batches"], ["--share-receptor-maps"],
-    ["--starts", "1024", "--steps", "120"], ["--starts", "128"], ["--steps", "120"], ["--num-modes", "2"],
+    ["--starts", "1024", "--steps", "120"], ["--starts", "128", "--steps", "120"],
+    ["--starts", "64"], ["--steps", "120"], ["--num-modes", "2"],
     ["--rounds", "0"], ["--finalists", "32"], ["--refine-steps", "10"], ["--seed", "-1"],
     ["--batch", "65"], ["--batch", "1"], ["--scoring", "vinardo"], ["--flex", "side.pdbqt"],
     ["--vina-weights", "1", "2", "3", "4", "5"], ["--gnina-rescore"], ["--list-devices"],
@@ -154,7 +155,7 @@ def test_search_modes_are_exclusive(tuning):
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("starts,steps", [(256, 60), (512, 60), (1024, 60), (2048, 60), (2048, 120), (8192, 120)])
+@pytest.mark.parametrize("starts,steps", _cuda_pipeline._THROUGHPUT_BUDGETS)
 def test_manual_throughput_budgets(screen, starts, steps, capsys):
     assert cli.main([*screen.args, "--starts", str(starts), "--steps", str(steps), "--quiet"]) == 0
     assert "Using --throughput search" in capsys.readouterr().err
@@ -164,7 +165,8 @@ def test_manual_throughput_budgets(screen, starts, steps, capsys):
 
 
 @pytest.mark.parametrize("extra,batch,streams", [
-    ([], 32, 3), (["--starts", "1024"], 32, 3), (["--workers=1", "--batch=16"], 16, 3), (["--batch", "4"], 4, 3),
+    ([], 32, 3), (["--starts", "128"], 32, 3), (["--starts", "1024"], 32, 3),
+    (["--workers=1", "--batch=16"], 16, 3), (["--batch", "4"], 4, 3),
     (["--warp-reduce", "--streams=2"], 64, 2),
 ])
 def test_auto_throughput_and_resume(screen, extra, batch, streams, capsys):
@@ -211,7 +213,9 @@ def test_standard_overwrite_cannot_replace_checkpoint_files(screen, capsys):
     assert cli.main([*screen.flags, "--resume"]) == 0
 
 
-@pytest.mark.parametrize("extra", [["--workers=2"], ["--workers=7"], ["--starts=8192", "--steps=120"]])
+@pytest.mark.parametrize("extra", [
+    ["--workers=2"], ["--workers=7"], ["--starts=128"], ["--starts=8192", "--steps=120"],
+])
 def test_standard_stream_rejects_incompatible_schedule(screen, extra):
     assert cli.main([*screen.flags, "--standard", "--streams=1", *extra]) == 1
     assert not screen.sessions and not screen.out.exists()
@@ -350,18 +354,20 @@ def test_commit_failure_reaches_cli(screen, monkeypatch, capsys):
     assert screen.closed == 1 and not (screen.out / "scores.csv").exists()
 
 
-def test_throughput_pilot_uses_planned_subset(screen, monkeypatch, tmp_path):
+@pytest.mark.parametrize("starts", [128, 512])
+def test_throughput_pilot_uses_planned_subset(screen, monkeypatch, tmp_path, starts):
     """Run the tuner's real temporary output path, comparing only streamed results."""
     from shoal import autotune
 
     gpu = SimpleNamespace(name="fake", driver_version="test")
     monkeypatch.setattr(autotune, "_device", lambda *args: gpu)
     report = tmp_path / "tuning.json"
-    args = ["autotune", *COMMON, "--throughput", "--ligand-dir", str(screen.directory),
+    args = ["autotune", *COMMON, "--starts", str(starts), "--throughput", "--ligand-dir", str(screen.directory),
             "--sample-size", "4", "--stream-counts", "1", "2", "--batch-sizes", "2",
             "--report", str(report)]
     assert cli.main(args) == 0
     assert {call[3] for call in screen.calls} == {1, 2}
+    assert {call[0].starts for call in screen.calls} == {starts}
     assert all(call[-1] == {"throughput": True} for call in screen.calls)
     assert len(screen.returned) == 4 * len(screen.calls)
     assert json.loads(report.read_bytes())["search"]["throughput"] is True

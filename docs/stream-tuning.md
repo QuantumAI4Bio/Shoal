@@ -4,7 +4,7 @@
 bundle, use `.\shoal.exe` on Windows or `./shoal` on Linux in place of
 `shoal`. From source, use `shoal` or `python -m shoal`.
 
-For a 1,024-start high-throughput screen, use the v1.2.0 bundle or source code and set `--starts 1024 --steps 60` in both the pilot and the screen. Check that the recommendation includes `--throughput`. The v1.1.1 tuner selects standard search at this budget.
+Use the same search budget for the pilot and the full screen. Throughput tuning with `--starts 128 --steps 60` requires v1.3.0 or later. With `--starts 1024 --steps 60`, it requires v1.2.0 or later. Check that the recommendation includes `--throughput`. To reproduce the standard search at 128/60, use `--standard` without stream options.
 
 Use a representative sample on an idle GPU. A stream is a queue of work
 inside one CUDA process. Batches on separate streams use the same receptor

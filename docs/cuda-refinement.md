@@ -43,7 +43,7 @@ changes, compare results **within the same search**.
 
 ## Reproduce a comparison
 
-For a standard-search comparison, [set up CUDA](../README.md#1-set-up-cuda) for each installation and use the same prepared ligand directory, receptor, box and CUDA device. The v1.2.0 Windows and Linux x86-64 bundles include the stream helper. Replace `python -m shoal` below with `.\shoal.exe` on Windows or `./shoal` on Linux when using a bundle. Five streams is an example for testing. Run the [tuner](stream-tuning.md) to choose a stream count for your workload.
+For a standard-search comparison, [set up CUDA](../README.md#1-set-up-cuda) for each installation and use the same prepared ligand directory, receptor, box and CUDA device. The v1.3.0 Windows and Linux x86-64 bundles include the stream helper. Replace `python -m shoal` below with `.\shoal.exe` on Windows or `./shoal` on Linux when using a bundle. Five streams is an example for testing. Run the [tuner](stream-tuning.md) to choose a stream count for your workload.
 
 ```sh
 python -m shoal --standard --backend cuda --device 0 --warp-reduce --workers 1 --streams 5 --batch 64 --starts 512 --steps 60 --num-modes 1 --seed 42 --receptor receptor.pdbqt --config box.txt --ligand-dir ligands --out-dir poses

@@ -252,7 +252,7 @@ def test_tuner_rejects_abbreviations(pilot):
     assert exc.value.code == 2 and not pilot.devices
 
 
-@pytest.mark.parametrize("starts", [512, 1024])
+@pytest.mark.parametrize("starts", [128, 512, 1024])
 def test_automatic_tuner_preserves_requested_stream_grid(pilot, capsys, starts):
     """Tune an eligible budget without changing the requested search size."""
     pilot.args[pilot.args.index("--starts") + 1] = str(starts)
